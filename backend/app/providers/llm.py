@@ -27,14 +27,28 @@ def enabled() -> bool:
                 and config.LLM_QUICK_MODEL and config.LLM_JUDGE_MODEL)
 
 
-def _scrub(msg: str) -> str:
-    k = config.LLM_API_KEY
+def grok_enabled() -> bool:
+    """Grok (xAI) second-opinion verdicts: key and both model names set."""
+    return bool(config.GROK_API_KEY and config.GROK_QUICK_MODEL and config.GROK_JUDGE_MODEL)
+
+
+def _scrub(msg: str, key: str | None = None) -> str:
+    k = key if key is not None else config.LLM_API_KEY
     return msg.replace(k, "***") if k else msg
 
 
 class LLMClient:
-    def __init__(self, transport: httpx.AsyncBaseTransport | None = None, timeout: float = 45.0) -> None:
+    """provider / api_key / base_url / extra_body default to the main LLM_* settings;
+    pass them to talk to another service (e.g. grok_client())."""
+
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None, timeout: float = 45.0,
+                 provider: str | None = None, api_key: str | None = None,
+                 base_url: str | None = None, extra_body: dict | None = None) -> None:
         self.transport, self.timeout = transport, timeout
+        self.provider = provider or config.LLM_PROVIDER
+        self.api_key = config.LLM_API_KEY if api_key is None else api_key
+        self.base_url = config.LLM_BASE_URL if base_url is None else base_url
+        self.extra_body = config.LLM_EXTRA_BODY if extra_body is None else extra_body
         self.calls = 0
         self.tokens_in = self.tokens_out = 0
 
@@ -42,9 +56,9 @@ class LLMClient:
         self.calls += 1
         try:
             async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as c:
-                if config.LLM_PROVIDER == "anthropic":
+                if self.provider == "anthropic":
                     r = await c.post(ANTHROPIC_URL, headers={
-                        "x-api-key": config.LLM_API_KEY, "anthropic-version": "2023-06-01",
+                        "x-api-key": self.api_key, "anthropic-version": "2023-06-01",
                         "content-type": "application/json"},
                         json={"model": model, "max_tokens": max_tokens, "temperature": 0.2,
                               "system": system, "messages": [{"role": "user", "content": user}]})
@@ -55,10 +69,10 @@ class LLMClient:
                     self.tokens_out += int(u.get("output_tokens") or 0)
                     return strip_reasoning("".join(b.get("text", "") for b in body.get("content") or []
                                                    if b.get("type") == "text"))
-                base = (config.LLM_BASE_URL or "https://api.openai.com/v1").rstrip("/")
+                base = (self.base_url or "https://api.openai.com/v1").rstrip("/")
                 r = await c.post(f"{base}/chat/completions",
-                                 headers={"Authorization": f"Bearer {config.LLM_API_KEY}"},
-                                 json={**config.LLM_EXTRA_BODY,
+                                 headers={"Authorization": f"Bearer {self.api_key}"},
+                                 json={**self.extra_body,
                                        "model": model, "max_tokens": max_tokens, "temperature": 0.2,
                                        "messages": [{"role": "system", "content": system},
                                                     {"role": "user", "content": user}]})
@@ -71,7 +85,13 @@ class LLMClient:
                 # separately; only `content` is the answer
                 return strip_reasoning(((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
         except Exception as exc:
-            raise LLMError(_scrub(f"{type(exc).__name__}: {exc}")[:200]) from None
+            raise LLMError(_scrub(f"{type(exc).__name__}: {exc}", self.api_key)[:200]) from None
+
+
+def grok_client(transport: httpx.AsyncBaseTransport | None = None) -> LLMClient:
+    """Client for xAI's OpenAI-compatible API (the key stays server-side)."""
+    return LLMClient(transport=transport, provider="openai", api_key=config.GROK_API_KEY,
+                     base_url=config.GROK_BASE_URL, extra_body={})
 
 
 THINK_RE = re.compile(r"<(think|thinking|reasoning)>.*?</\1>", re.S | re.I)

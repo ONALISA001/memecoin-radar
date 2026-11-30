@@ -27,17 +27,21 @@ from .contract_facts import is_mock, latest_contract_facts
 
 log = logging.getLogger("radar.verdict")
 ACTIVE_WINDOW_S = 900          # a TrendScore within 15 min = actively tracked
+GROK = "grok"                  # source of Grok's independent verdicts (never the main verdict)
+MAIN_SOURCES = ("llm", "rules", "gate")
 
 
 def _naive(d):
     return d.replace(tzinfo=None) if d is not None and d.tzinfo else d
 
 
-def latest_verdicts(db, token_ids: list[int]) -> dict[int, TokenVerdict]:
+def latest_verdicts(db, token_ids: list[int], source: str | None = None) -> dict[int, TokenVerdict]:
+    """Latest main verdict per token (Grok's excluded), or the latest from `source` only."""
     if not token_ids:
         return {}
+    which = TokenVerdict.source == source if source else TokenVerdict.source != GROK
     sub = (select(TokenVerdict.token_id, func.max(TokenVerdict.id).label("mid"))
-           .where(TokenVerdict.token_id.in_(token_ids)).group_by(TokenVerdict.token_id).subquery())
+           .where(TokenVerdict.token_id.in_(token_ids), which).group_by(TokenVerdict.token_id).subquery())
     rows = db.execute(select(TokenVerdict).join(sub, TokenVerdict.id == sub.c.mid)).scalars().all()
     return {r.token_id: r for r in rows}
 
@@ -168,8 +172,72 @@ async def run_verdicts(session_factory, llm=None) -> dict:
             db.commit()
     if llm is not None:
         res["llm_calls"] = getattr(llm, "calls", 0)
+    if llm_mod.grok_enabled():
+        res["grok"] = await run_grok_verdicts(session_factory)
     if config.VERDICT_TELEGRAM:
         res["telegram"] = await asyncio.to_thread(send_followups, session_factory)
+    return res
+
+
+# ---------------------------------------------------------------- Grok (second AI)
+def grok_used_24h(db) -> int:
+    since = dt.datetime.utcnow() - dt.timedelta(hours=24)
+    return db.execute(select(func.count()).select_from(TokenVerdict).where(
+        TokenVerdict.source == GROK, TokenVerdict.created_at >= since)).scalar() or 0
+
+
+def collect_grok(db, now: dt.datetime | None = None) -> list[TokenVerdict]:
+    """Main verdicts (AI or rules, within VERDICT_REFRESH_HOURS) that Grok hasn't judged on the
+    same evidence yet, newest first. Gate verdicts are deterministic: no second opinion needed.
+    Grok sees exactly the evidence the main verdict saw, so the two are a fair head-to-head."""
+    now = now or dt.datetime.utcnow()
+    since = now - dt.timedelta(hours=config.VERDICT_REFRESH_HOURS)
+    sub = (select(TokenVerdict.token_id, func.max(TokenVerdict.id).label("mid"))
+           .where(TokenVerdict.source != GROK).group_by(TokenVerdict.token_id).subquery())
+    mains = db.execute(select(TokenVerdict).join(sub, TokenVerdict.id == sub.c.mid).where(
+        TokenVerdict.source.in_(("llm", "rules")), TokenVerdict.created_at >= since)
+        .order_by(TokenVerdict.id.desc())).scalars().all()
+    if not mains:
+        return []
+    done = set(db.execute(select(TokenVerdict.token_id, TokenVerdict.evidence_hash).where(
+        TokenVerdict.source == GROK, TokenVerdict.token_id.in_([m.token_id for m in mains]))).all())
+    toks = {t.id: t for t in db.execute(select(Token).where(
+        Token.id.in_([m.token_id for m in mains]))).scalars().all()}
+    return [m for m in mains if (m.token_id, m.evidence_hash) not in done
+            and m.evidence_json and m.token_id in toks and not is_mock(toks[m.token_id])]
+
+
+async def run_grok_verdicts(session_factory, llm=None) -> dict:
+    """Grok's own bull / bear / judge debate for up to GROK_VERDICT_PER_TICK coins
+    (GROK_DAILY_MAX per 24h). Stored as source="grok" beside, never instead of, the main verdict."""
+    with session_factory() as db:
+        left = max(0, config.GROK_DAILY_MAX - grok_used_24h(db))
+        todo = collect_grok(db)[:min(config.GROK_VERDICT_PER_TICK, left)]
+        jobs = [(m.token_id, m.evidence_json, m.evidence_hash, m.price_at, m.mcap_at, m.liquidity_at)
+                for m in todo]
+    res = {"due": len(todo), "done": 0, "errors": 0, "budget_left": left}
+    if not jobs:
+        return res
+    llm = llm or llm_mod.grok_client()
+    for tid, ev, h, price, mcap, liq in jobs:
+        try:
+            out = await V.debate(ev, llm, config.GROK_QUICK_MODEL, config.GROK_JUDGE_MODEL)
+        except llm_mod.LLMError as exc:
+            res["errors"] += 1
+            log.warning("Grok verdict failed for token %s: %s", tid, exc)
+            res.setdefault("error", str(exc)[:160])
+            continue
+        with session_factory() as db:
+            db.add(TokenVerdict(token_id=tid, rating=out["rating"], confidence=out.get("confidence"),
+                                source=GROK, reason=out.get("reason"),
+                                positives_json=out.get("positives") or [], risks_json=out.get("risks") or [],
+                                bull=out.get("bull"), bear=out.get("bear"), llm_rating=out.get("llm_rating"),
+                                model=config.GROK_JUDGE_MODEL[:64], evidence_json=ev, evidence_hash=h,
+                                price_at=price, mcap_at=mcap, liquidity_at=liq,
+                                created_at=dt.datetime.utcnow()))
+            db.commit()
+        res["done"] += 1
+    res["calls"] = getattr(llm, "calls", 0)
     return res
 
 
