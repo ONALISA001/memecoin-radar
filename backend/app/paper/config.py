@@ -57,6 +57,8 @@ DEFAULT_SETTINGS: dict = {
     "verdict_exit": 0,                # 1 = close if the coin is re-judged Avoid / Rug risk after entry
     "verdict_ai_only": 0,             # 1 = only AI-debate verdicts count (rules verdicts ignored;
                                       #     block / exit also honour the hard-fail safety gate)
+    "verdict_grok_only": 0,           # 1 = only Grok's independent verdicts count (second AI;
+                                      #     block / exit also honour the hard-fail safety gate)
     # momentum-confluence rules (paper/confluence.py). All OFF by default.
     "min_momentum": 0.0,              # buy only if momentum ≥ this (e.g. 65)
     "momentum_confirm_readings": 0,   # …for this many consecutive 5-min readings (anti-chase)
@@ -367,6 +369,17 @@ PRESETS["verdict_ai_only"] = {
                "safety gate) later rates the coin Avoid / Rug risk. Rules verdicts are ignored. Tests "
                "whether the AI beats the rules.",
     "settings": {**PRESETS["ai_verdict"]["settings"], "verdict_ai_only": 1},
+}
+# Grok (xAI) as a second AI: the same account as V3, trading on Grok's own debate instead of the
+# main AI's. Both judge the same coins on the same evidence, so V3 vs V4 is a head-to-head of the
+# two AIs. Needs GROK_API_KEY; without it this account never buys.
+PRESETS["verdict_grok_only"] = {
+    "name": "V4 · Grok Verdict (Grok only)",
+    "summary": "V3 with Grok as the trader: buys need a Grok Watch or Strong watch under 6h old, sizes by "
+               "Grok's conviction, sells if Grok (or the hard-fail safety gate) later rates the coin Avoid / "
+               "Rug risk. The main AI's and the rules' verdicts are ignored. Compare with V3 to see which AI "
+               "picks better.",
+    "settings": {**PRESETS["ai_verdict"]["settings"], "verdict_grok_only": 1},
 }
 # Creator records come from launch forensics + Helius history scans (credit-guarded), so only a
 # share of coins have one: expect few trades. A creator with 3+ earlier launches and a clean record

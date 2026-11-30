@@ -8,7 +8,7 @@ import { fmtPct, timeAgo } from "@/lib/format";
 
 const FILTERS: [string, string][] = [["", "All ratings"], ["STRONG_WATCH", "🟢 Strong watch"], ["WATCH", "🟡 Watch"],
   ["NEUTRAL", "⚪ Neutral"], ["AVOID", "🟠 Avoid"], ["RUG_RISK", "🔴 Rug risk"], ["REVIEW", "⏳ Review"]];
-const SOURCE: Record<string, string> = { llm: "AI debate", rules: "Rules", gate: "Safety gate" };
+const SOURCE: Record<string, string> = { llm: "AI debate", rules: "Rules", gate: "Safety gate", grok: "Grok (2nd AI)" };
 /* look-back windows: [label, hours] */
 const WINDOWS: [string, number][] = [["2h", 2], ["4h", 4], ["6h", 6], ["12h", 12], ["24h", 24],
   ["3d", 72], ["7d", 168], ["14d", 336], ["30d", 720]];

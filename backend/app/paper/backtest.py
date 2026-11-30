@@ -155,8 +155,7 @@ class Verdicts:
         """(rating, age_h) of the latest verdict at or before t (from `sources` only, when given).
         REVIEW is skipped, as in live paper trading (filters.latest_verdict)."""
         rows = self.rows.get(tid) or []
-        if sources:
-            rows = [r for r in rows if r[2] in sources]
+        rows = [r for r in rows if r[2] in (sources or F.MAIN_SOURCES)]
         i = bisect.bisect_right([r[0] for r in rows], t) - 1
         return None if i < 0 else (rows[i][1], (t - rows[i][0]) / 3600)
 
