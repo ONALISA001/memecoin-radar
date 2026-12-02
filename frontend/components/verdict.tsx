@@ -21,7 +21,7 @@ export const RATING: Record<string, { label: string; emoji: string; cls: string;
   RUG_RISK: { label: "Rug risk", emoji: "🔴", cls: "text-redx", badge: "badge-red" },
   REVIEW: { label: "Review", emoji: "⏳", cls: "text-dim", badge: "badge-gray" },
 };
-const SOURCE: Record<string, string> = { llm: "AI debate", rules: "rules", gate: "safety gate" };
+const SOURCE: Record<string, string> = { llm: "AI debate", rules: "rules", gate: "safety gate", grok: "Grok" };
 const RESULT: Record<string, string> = { right: "badge-green", wrong: "badge-red", mixed: "badge-gray" };
 
 export function RatingBadge({ rating }: { rating?: string | null }) {
@@ -115,10 +115,52 @@ export function VerdictPanel({ address }: { address: string }) {
               })}
             </div>
           )}
+          {data.grok && <GrokOpinion g={data.grok} main={v.rating} />}
           <div className="text-2xs text-dim">{data.disclaimer}</div>
         </div>
       )}
     </Panel>
+  );
+}
+
+/* Grok's independent verdict (second AI, its own bull / bear / judge on the same evidence). */
+function GrokOpinion({ g, main }: { g: any; main?: string }) {
+  const [open, setOpen] = useState(false);
+  const r = RATING[g.rating || ""] || RATING.REVIEW;
+  const when = utcSeconds(g.created_at);
+  const agrees = g.rating === main;
+  return (
+    <div className="rounded border border-violetx/30 bg-violetx/5 p-3 space-y-2">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-xs font-semibold">Second opinion · Grok</span>
+        <span className={`text-sm font-bold ${r.cls}`}>{r.emoji} {r.label}</span>
+        {g.confidence && <span className="text-2xs text-dim">{g.confidence} confidence</span>}
+        {when && <span className="text-2xs text-dim">· {timeAgo(when)}</span>}
+        <span className={`badge ${agrees ? "badge-green" : "badge-amber"} !text-2xs ml-auto`}>
+          {agrees ? "agrees" : "disagrees"}
+        </span>
+      </div>
+      <p className="text-xs leading-relaxed">{g.reason}</p>
+      {g.judge_raw_rating && g.judge_raw_rating !== g.rating && (
+        <div className="text-2xs text-amberx">
+          Grok said {RATING[g.judge_raw_rating]?.label || g.judge_raw_rating}; the safety rules lowered it.
+        </div>
+      )}
+      {(g.bull || g.bear) && (
+        <button className="btn !py-0.5 !px-2 !text-2xs" onClick={() => setOpen(!open)}>
+          {open ? "Hide Grok's debate" : "Show Grok's bull vs bear"}
+        </button>
+      )}
+      {open && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs leading-relaxed">
+          <div><span className="font-semibold text-greenx">🐂 </span>{g.bull}</div>
+          <div><span className="font-semibold text-redx">🐻 </span>{g.bear}</div>
+        </div>
+      )}
+      <div className="flex items-center gap-2 flex-wrap text-2xs">
+        <span className="text-dim">Since Grok&apos;s call:</span><OutcomeChips o={g.outcome} />
+      </div>
+    </div>
   );
 }
 

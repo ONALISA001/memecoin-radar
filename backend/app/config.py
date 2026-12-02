@@ -251,6 +251,17 @@ try:
 except ValueError:
     logging.getLogger("radar.config").warning("LLM_EXTRA_BODY is not a JSON object; ignored")
     LLM_EXTRA_BODY = {}
+# Grok (xAI) as a second, independent AI: it runs its own bull / bear / judge debate on the
+# same evidence as the main AI. Its verdicts are stored as source="grok", scored by the outcome
+# tracker next to the main AI's, and can drive their own paper account (verdict_grok_only).
+# They never replace the main verdict. Needs GROK_API_KEY and a model name from xAI's console.
+GROK_API_KEY = os.getenv("GROK_API_KEY", "").strip()
+GROK_BASE_URL = os.getenv("GROK_BASE_URL", "https://api.x.ai/v1").strip()
+GROK_MODEL = os.getenv("GROK_MODEL", "").strip()
+GROK_QUICK_MODEL = os.getenv("GROK_QUICK_MODEL", "").strip() or GROK_MODEL    # bull + bear
+GROK_JUDGE_MODEL = os.getenv("GROK_JUDGE_MODEL", "").strip() or GROK_MODEL    # judge
+GROK_VERDICT_PER_TICK = int(os.getenv("GROK_VERDICT_PER_TICK", "1"))           # 3 calls each
+GROK_DAILY_MAX = int(os.getenv("GROK_DAILY_MAX", "40"))                         # Grok verdicts per 24h
 VERDICT_ENABLED = os.getenv("VERDICT_ENABLED", "1") == "1"
 VERDICT_LLM_PER_TICK = int(os.getenv("VERDICT_LLM_PER_TICK", "1"))       # 3 LLM calls each
 VERDICT_RULES_PER_TICK = int(os.getenv("VERDICT_RULES_PER_TICK", "10"))   # free (no LLM)

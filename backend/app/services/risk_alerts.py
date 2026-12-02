@@ -56,7 +56,8 @@ def _latest_score(db, token_id: int) -> TrendScore | None:
 
 
 def _latest_verdict(db, token_id: int) -> TokenVerdict | None:
-    return db.execute(select(TokenVerdict).where(TokenVerdict.token_id == token_id)
+    return db.execute(select(TokenVerdict).where(TokenVerdict.token_id == token_id,
+                                                 TokenVerdict.source != "grok")
                       .order_by(TokenVerdict.id.desc()).limit(1)).scalars().first()
 
 

@@ -257,8 +257,10 @@ def scorecard(db, days: int = 7, now: int | None = None, hours: float | None = N
                       .order_by(VerdictOutcome.verdict_ts)).all()
     first: dict[tuple, tuple] = {}
     for o, t in rows:
-        first.setdefault((o.token_id, o.rating), (o, t))
-    calls = list(first.values())
+        # Grok's calls are a separate AI: deduped on their own, kept out of the main totals
+        first.setdefault((o.source == "grok", o.token_id, o.rating), (o, t))
+    everything = list(first.values())
+    calls = [c for c in everything if c[0].source != "grok"]
 
     def stats(items):
         done = [o for o, _ in items if o.result is not None]
@@ -277,7 +279,7 @@ def scorecard(db, days: int = 7, now: int | None = None, hours: float | None = N
 
     by_rating = {r: stats([c for c in calls if c[0].rating == r])
                  for r in ("STRONG_WATCH", "WATCH", "NEUTRAL", "AVOID", "RUG_RISK")}
-    by_source = {s: stats([c for c in calls if c[0].source == s]) for s in ("llm", "rules", "gate")}
+    by_source = {s: stats([c for c in everything if c[0].source == s]) for s in ("llm", "rules", "gate", "grok")}
     misses = [c for c in calls if c[0].result == "wrong"]
     misses.sort(key=lambda c: -abs(_ret_j(c[0]) or 0))
     return {"days": days, "hours": hours or days * 24, "judge_h": judge_hours(), "overall": stats(calls),
@@ -339,6 +341,9 @@ def format_scorecard(sc: dict) -> str:
     src = sc["by_source"]
     if src["llm"]["scored"] and src["rules"]["scored"]:
         lines.append(f"AI debate {src['llm']['hit_rate'] or 0:.0%} vs rules {src['rules']['hit_rate'] or 0:.0%} hit rate")
+    if src.get("grok", {}).get("scored"):
+        lines.append(f"Grok {src['grok']['hit_rate'] or 0:.0%} hit rate on {src['grok']['scored']} calls"
+                     f" (main AI {src['llm']['hit_rate'] or 0:.0%})")
     for m in sc["worst_misses"][:2]:
         what = "rugged" if m["rugged"] else f"{m['ret_judged']:+.0f}% in {m['judge_h']}h"
         lines.append(f"❌ ${html.escape(m['symbol'] or '?')}: rated {m['rating'].replace('_', ' ').title()}, {what}")
