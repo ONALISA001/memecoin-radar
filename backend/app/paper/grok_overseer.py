@@ -24,6 +24,7 @@ capital, retiring the baseline yardstick. Simulation with virtual funds only.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import logging
@@ -174,6 +175,7 @@ def briefing(db, user_id: int, market: dict, now: int) -> dict:
     def acct_info(a, is_main=False):
         st = LAB._stats(db, a, market)
         return {"account_id": a.id, "name": SUP._name(db, a), "main": is_main,
+                "protected": is_main or a.strategy_key in SUP.PROTECTED,
                 "stats": {k: st.get(k) for k in keep if k in st},
                 "settings_changed_from_default": _non_default(PE.settings_for(a))}
     try:
@@ -223,25 +225,51 @@ SYSTEM = (
     ' "actions": [{"kind": "challenger|retire|fix_main", "account_id": 1, '
     '"change": {"setting": 0}, "reason": "max 40 words citing numbers", "confidence": "low|medium|high"}]}\n'
     "Rules: decide every pending proposal. At most 3 actions. challenger = a copy of a Strategy Lab account "
-    "with your change (the original keeps trading); retire = stop a losing Strategy Lab account (no change); "
+    "with your change (the original keeps trading); retire = stop a losing Strategy Lab account (no change; "
+    "never one marked protected: the baseline is the yardstick everything else is measured against); "
     "fix_main = change the main account's settings. Only use settings and ranges from allowed_settings. "
     "Changes to safety_settings_need_owner always wait for the owner. Don't repeat your_recent_decisions."
 )
 
 
 # ---------------------------------------------------------------- one review
-async def review(session_factory, user_id: int, market: dict, llm, model: str,
-                 now: int | None = None) -> dict:
-    """Brief Grok, apply its decisions through tier(), log everything. Raises LLMError."""
-    from ..providers.llm import extract_json
-    now = now or int(time.time())
+_RUNNING: set[int] = set()       # users with a review in progress (one at a time)
+
+
+def is_running(user_id: int) -> bool:
+    return user_id in _RUNNING
+
+
+def _prepare(session_factory, user_id: int, market: dict, now: int):
     with session_factory() as db:
         mode = get_state(db)["mode"]
         if mode == "off":
+            return None
+        return mode, briefing(db, user_id, market, now)
+
+
+async def review(session_factory, user_id: int, market: dict, llm, model: str,
+                 now: int | None = None) -> dict:
+    """Brief Grok, apply its decisions through tier(), log everything. Raises LLMError.
+    The database and backtest work runs in a worker thread so the API stays responsive."""
+    from ..providers.llm import extract_json
+    now = now or int(time.time())
+    if user_id in _RUNNING:
+        return {"status": "busy"}
+    _RUNNING.add(user_id)
+    try:
+        prep = await asyncio.to_thread(_prepare, session_factory, user_id, market, now)
+        if prep is None:
             return {"status": "off"}
-        brief = briefing(db, user_id, market, now)
-    raw = await llm.complete(SYSTEM, "BRIEFING:\n" + json.dumps(brief, default=str)[:14000], model, 1500)
-    out = extract_json(raw, want_key="summary")
+        mode, brief = prep
+        raw = await llm.complete(SYSTEM, "BRIEFING:\n" + json.dumps(brief, default=str)[:14000], model, 1500)
+        out = extract_json(raw, want_key="summary")
+        return await asyncio.to_thread(_apply, session_factory, user_id, market, mode, out, now)
+    finally:
+        _RUNNING.discard(user_id)
+
+
+def _apply(session_factory, user_id: int, market: dict, mode: str, out: dict, now: int) -> dict:
     res = {"mode": mode, "summary": str(out.get("summary") or "")[:600], "auto": [], "waiting": [],
            "rejected": [], "locked": [], "deferred": 0}
     with session_factory() as db:
@@ -347,7 +375,7 @@ async def review(session_factory, user_id: int, market: dict, llm, model: str,
                 res["auto"].append(p.title)
             else:
                 res["waiting"].append(p.title)
-        _save_state(db, last_review_ts=now, last_summary=res["summary"],
+        _save_state(db, last_review_ts=now, last_summary=res["summary"], last_error=None,
                     last_result={k: res[k] for k in ("auto", "waiting", "rejected", "locked", "deferred")})
         db.commit()
     return res
@@ -366,6 +394,44 @@ def format_telegram(res: dict) -> str | None:
 
 
 _LAST: dict[int, int] = {}
+_TASKS: set = set()              # keep background reviews referenced until they finish
+
+
+def _record_error(session_factory, msg: str) -> None:
+    with session_factory() as db:
+        _save_state(db, last_error=msg[:200], last_error_ts=int(time.time()))
+        db.commit()
+
+
+def _notify(res: dict) -> None:
+    if not config.GROK_OVERSEER_TELEGRAM:
+        return
+    from ..engine import telegram
+    text = format_telegram(res)
+    if text and telegram.is_configured():
+        telegram.send_text(text[:telegram.MAX_LEN])
+
+
+def run_now(session_factory, user_id: int, market: dict, llm=None) -> bool:
+    """Start a review in the background (the "Run now" button) and return at once: a review
+    takes longer than the 30 s the web proxy waits. False if one is already running."""
+    from ..providers import llm as llm_mod
+    if user_id in _RUNNING:
+        return False
+    client = llm or llm_mod.grok_client()
+
+    async def go():
+        try:
+            res = await review(session_factory, user_id, market, client, config.GROK_JUDGE_MODEL)
+            if res.get("status") is None:
+                await asyncio.to_thread(_notify, res)
+        except Exception as exc:  # noqa: BLE001  recorded for the panel, never raised into the loop
+            log.warning("Grok overseer run failed for user %s: %s", user_id, exc)
+            await asyncio.to_thread(_record_error, session_factory, f"{type(exc).__name__}: {exc}")
+    task = asyncio.get_running_loop().create_task(go())
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return True
 
 
 async def run_scheduled(session_factory, market: dict, interval_h: float, llm=None) -> dict:
@@ -391,12 +457,11 @@ async def run_scheduled(session_factory, market: dict, interval_h: float, llm=No
         except llm_mod.LLMError as exc:
             log.warning("Grok overseer failed for user %s: %s", uid, exc)
             out["error"] = str(exc)[:160]
+            await asyncio.to_thread(_record_error, session_factory, str(exc))
+            continue
+        if res.get("status"):          # busy (a "Run now" review is in progress) or off
             continue
         out["reviewed"] += 1
         out.setdefault("results", []).append({k: res.get(k) for k in ("auto", "waiting", "locked")})
-        if config.GROK_OVERSEER_TELEGRAM:
-            from ..engine import telegram
-            text = format_telegram(res)
-            if text and telegram.is_configured():
-                telegram.send_text(text[:telegram.MAX_LEN])
+        await asyncio.to_thread(_notify, res)
     return out
