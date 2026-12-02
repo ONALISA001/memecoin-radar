@@ -262,6 +262,16 @@ GROK_QUICK_MODEL = os.getenv("GROK_QUICK_MODEL", "").strip() or GROK_MODEL    # 
 GROK_JUDGE_MODEL = os.getenv("GROK_JUDGE_MODEL", "").strip() or GROK_MODEL    # judge
 GROK_VERDICT_PER_TICK = int(os.getenv("GROK_VERDICT_PER_TICK", "1"))           # 3 calls each
 GROK_DAILY_MAX = int(os.getenv("GROK_DAILY_MAX", "40"))                         # Grok verdicts per 24h
+# Grok overseer (paper/grok_overseer.py): reads every account, scorecard and post-mortem, decides on
+# the supervisor's proposals and makes its own. What it may do alone depends on the mode (changeable
+# in the app; this is the starting value): off | advise (you approve everything) | limited (Strategy
+# Lab changes alone; main account and safety settings need you) | full (main account too; safety
+# settings still need you). Real money, keys, budgets and the safety gate are never Grok's.
+GROK_OVERSEER_MODE = os.getenv("GROK_OVERSEER_MODE", "limited").strip().lower()
+GROK_OVERSEER_INTERVAL_H = float(os.getenv("GROK_OVERSEER_INTERVAL_H", "6"))
+GROK_OVERSEER_MAX_AUTO = int(os.getenv("GROK_OVERSEER_MAX_AUTO", "2"))          # alone, per review
+GROK_OVERSEER_MAX_AUTO_DAY = int(os.getenv("GROK_OVERSEER_MAX_AUTO_DAY", "6"))  # alone, per 24h
+GROK_OVERSEER_TELEGRAM = os.getenv("GROK_OVERSEER_TELEGRAM", "1") == "1"
 VERDICT_ENABLED = os.getenv("VERDICT_ENABLED", "1") == "1"
 VERDICT_LLM_PER_TICK = int(os.getenv("VERDICT_LLM_PER_TICK", "1"))       # 3 LLM calls each
 VERDICT_RULES_PER_TICK = int(os.getenv("VERDICT_RULES_PER_TICK", "10"))   # free (no LLM)

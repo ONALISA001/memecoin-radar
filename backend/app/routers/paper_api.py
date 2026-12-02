@@ -514,6 +514,66 @@ def paper_supervisor_decide(proposal_id: int, action: str, db: Session = Depends
     return {"ok": True, "proposal": SUP.proposal_dict(p)}
 
 
+@router.post("/paper/supervisor/proposals/{proposal_id}/undo", dependencies=[Depends(require_owner)])
+def paper_supervisor_undo(proposal_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Reverse an approved change (yours or Grok's) within 72h."""
+    from ..paper import supervisor as SUP
+    try:
+        p = SUP.undo(db, user.id, proposal_id)
+    except LookupError:
+        raise HTTPException(404, "proposal not found")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    db.commit()
+    return {"ok": True, "proposal": SUP.proposal_dict(p)}
+
+
+# ---------------------------------------------------------------- Grok overseer
+@router.get("/paper/overseer")
+def paper_overseer(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Grok overseer: mode, last summary and what it did; the rules it works under."""
+    from .. import config
+    from ..paper import grok_overseer as GO
+    from ..providers import llm as llm_mod
+    st = GO.get_state(db)
+    return {"enabled": llm_mod.grok_enabled(), "mode": st["mode"], "modes": list(GO.MODES),
+            "last_review_ts": st.get("last_review_ts"), "summary": st.get("last_summary"),
+            "last_result": st.get("last_result"), "interval_h": config.GROK_OVERSEER_INTERVAL_H,
+            "limits": {"auto_per_review": config.GROK_OVERSEER_MAX_AUTO,
+                       "auto_per_day": config.GROK_OVERSEER_MAX_AUTO_DAY,
+                       "auto_used_24h": GO.auto_used_24h(db, user.id, int(time.time()))},
+            "safety_settings": sorted(GO.SAFETY)}
+
+
+@router.post("/paper/overseer/mode/{mode}", dependencies=[Depends(require_owner)])
+def paper_overseer_mode(mode: str, db: Session = Depends(get_db)):
+    """off | advise | limited | full (see paper/grok_overseer.py)."""
+    from ..paper import grok_overseer as GO
+    try:
+        GO.set_mode(db, mode)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    db.commit()
+    return {"ok": True, "mode": mode}
+
+
+@router.post("/paper/overseer/run", dependencies=[Depends(require_owner)])
+async def paper_overseer_run(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Run a Grok review now."""
+    from .. import config
+    from ..database import SessionLocal
+    from ..paper import grok_overseer as GO
+    from ..providers import llm as llm_mod
+    if not llm_mod.grok_enabled():
+        raise HTTPException(409, "Grok isn't configured (GROK_API_KEY and the model names)")
+    market = _summary_map(db)
+    try:
+        res = await GO.review(SessionLocal, user.id, market, llm_mod.grok_client(), config.GROK_JUDGE_MODEL)
+    except llm_mod.LLMError as exc:
+        raise HTTPException(502, f"Grok review failed: {exc}")
+    return {"ok": True, **res}
+
+
 @router.post("/paper/resume", dependencies=[Depends(require_user)])
 def paper_resume(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """End a cool-off pause now (resets the loss streak / re-anchors drawdown)."""
