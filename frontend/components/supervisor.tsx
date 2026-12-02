@@ -3,7 +3,7 @@
    retire a losing strategy, test a challenger built from its losing trades,
    promote a challenger that won, or fix the main account. Nothing changes
    until the owner approves. */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { apiPost, useApi, useRole } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
 import { Empty, Panel } from "./ui";
@@ -43,9 +43,27 @@ export function GrokOverseerPanel({ onChanged }: { onChanged?: () => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const owner = useRole() === "owner";
-  const { data } = useApi(`/paper/overseer?k=${k}`, 60000);
+  const [started, setStarted] = useState(false);
+  const [startedAt, setStartedAt] = useState(0);
+  const { data } = useApi(`/paper/overseer?k=${k}`, started ? 5000 : 60000);
+  // the review runs in the background: stop polling fast once it has finished (or failed)
+  useEffect(() => {
+    if (!started || !data || data.running) return;
+    const done = Math.max(data.last_review_ts || 0, data.last_error_ts || 0) >= startedAt;
+    if (done) { setStarted(false); setMsg(null); onChanged?.(); }
+  }, [data, started, startedAt, onChanged]);
   if (!data) return null;
   const r = data.last_result || {};
+  const running = started || data.running;
+  const start = async () => {
+    setBusy("run"); setMsg(null);
+    try {
+      const res: any = await apiPost("/paper/overseer/run");
+      setMsg(res?.message || "Grok is reviewing…");
+      setStartedAt(Math.floor(Date.now() / 1000) - 5); setStarted(true); setK(k + 1);
+    } catch (e: any) { setMsg(`Failed: ${e?.message || e}`); }
+    finally { setBusy(null); }
+  };
   const run = async (path: string, key: string, done: string) => {
     setBusy(key); setMsg(null);
     try { await apiPost(path); setMsg(done); setK(k + 1); onChanged?.(); }
@@ -55,9 +73,9 @@ export function GrokOverseerPanel({ onChanged }: { onChanged?: () => void }) {
   return (
     <Panel title={<span>🤖 Grok overseer <span className="panel-sub">— reads everything, makes the calls, within limits you set</span></span>}
            right={owner && data.enabled && data.mode !== "off" && (
-             <button className="pill-mini !text-violetx !border-violetx/60" disabled={!!busy}
-                     onClick={() => run("/paper/overseer/run", "run", "Grok finished its review.")}>
-               {busy === "run" ? "Grok is reviewing…" : "↻ Run now"}
+             <button className="pill-mini !text-violetx !border-violetx/60" disabled={!!busy || running}
+                     onClick={start}>
+               {running ? "Grok is reviewing…" : "↻ Run now"}
              </button>)}>
       {msg && <div className="px-4 py-2 text-sm text-violetx border-b border-line/50">{msg}</div>}
       {!data.enabled ? (
@@ -77,6 +95,9 @@ export function GrokOverseerPanel({ onChanged }: { onChanged?: () => void }) {
             </span>
           </div>
           <div className="text-xs text-dim">{MODE_INFO[data.mode]}</div>
+          {data.last_error && (!data.last_review_ts || (data.last_error_ts || 0) > data.last_review_ts) && (
+            <div className="text-xs text-redx">Last run failed: {data.last_error}</div>
+          )}
           {data.summary && <p className="text-sm text-ink/85 leading-snug">{data.summary}</p>}
           {(r.auto?.length > 0 || r.waiting?.length > 0 || r.locked?.length > 0) && (
             <div className="text-xs space-y-0.5">

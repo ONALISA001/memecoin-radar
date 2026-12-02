@@ -154,6 +154,8 @@ def test_limited_review_does_lab_changes_and_holds_the_rest(world, mode, monkeyp
     assert brief["pending_proposals"][0]["proposal_id"] == pid           # Grok saw everything
     assert "loser" in {a["name"] for a in brief["lab_accounts"]}
     assert brief["main_account"]["main"] and "verdict_scorecard_7d" in brief
+    assert {a["name"]: a["protected"] for a in brief["lab_accounts"]}["loser"] is False
+    assert [a["protected"] for a in brief["lab_accounts"] if a["account_id"] == world["base"]] == [True]
     assert len(res["auto"]) == 2 and any("take profit" in t for t in res["auto"])
     assert any("stop loss" in t for t in res["waiting"])                 # safety setting: yours
     assert any("starting_capital" in t for t in res["locked"])           # never Grok's
@@ -234,3 +236,58 @@ def test_off_mode_skips_grok(world, mode, monkeypatch):
     mode("off")
     res, llm = _review({"summary": "s"}, world["user"], monkeypatch)
     assert res == {"status": "off"} and llm.calls == 0
+
+
+# ---------------------------------------------------------------- "Run now" in the background
+def test_second_review_while_one_runs_is_refused(world, mode, monkeypatch):
+    mode("limited")
+    GO._RUNNING.add(world["user"])
+    try:
+        res, llm = _review({"summary": "s"}, world["user"], monkeypatch)
+    finally:
+        GO._RUNNING.discard(world["user"])
+    assert res == {"status": "busy"} and llm.calls == 0
+
+
+def test_run_now_returns_at_once_and_saves_the_result(world, mode, monkeypatch):
+    mode("limited")
+    monkeypatch.setattr(config, "GROK_OVERSEER_TELEGRAM", False)
+    llm = FakeGrok({"summary": "background review done", "decisions": [], "actions": []})
+
+    async def go():
+        assert GO.run_now(SessionLocal, world["user"], {}, llm) is True
+        assert llm.calls == 0                       # returned before Grok was even asked
+        await asyncio.gather(*list(GO._TASKS))
+    asyncio.run(go())
+    with SessionLocal() as db:
+        st = GO.get_state(db)
+    assert st["last_summary"] == "background review done" and st.get("last_error") is None
+
+
+def test_run_now_failure_is_recorded_for_the_panel(world, mode, monkeypatch):
+    from app.providers.llm import LLMError
+    mode("limited")
+
+    class Down:
+        async def complete(self, *a, **k):
+            raise LLMError("HTTPStatusError: 503")
+
+    async def go():
+        GO.run_now(SessionLocal, world["user"], {}, Down())
+        await asyncio.gather(*list(GO._TASKS))
+    asyncio.run(go())
+    with SessionLocal() as db:
+        assert "503" in GO.get_state(db)["last_error"]
+    assert not GO.is_running(world["user"])
+
+
+def test_supervisor_skips_postmortem_suggestions_without_a_setting(world, monkeypatch):
+    """An EARLY_EXIT suggestion whose exit reason has no knob names no setting; the supervisor
+    used to crash on it (KeyError 'setting') and stop reviewing."""
+    from app.paper import postmortem as PM
+    monkeypatch.setattr(PM, "summary", lambda *a, **k: {"suggestions": [
+        {"cause": "EARLY_EXIT", "why": "w", "tradeoff": "t"}]})
+    with SessionLocal() as db:
+        res = SUP.review(db, world["user"], {}, backtest=False)
+        db.rollback()
+    assert "created" in res
