@@ -674,9 +674,12 @@ class StrategyProposal(Base):
     evidence_json = Column(JSON)             # stats, post-mortem cause, backtest check
     change_json = Column(JSON)               # settings to apply / challenger settings
     ai_note = Column(Text)                   # optional LLM explanation
-    status = Column(String(12), default="pending", index=True)   # pending | approved | rejected | expired
+    status = Column(String(12), default="pending", index=True)   # pending | approved | rejected | expired | undone
     decided_ts = Column(Integer)
     result_json = Column(JSON)               # what approving actually did
+    origin = Column(String(8))               # rules (supervisor) | grok (Grok overseer); NULL = rules
+    decided_by = Column(String(8))           # owner | grok
+    grok_json = Column(JSON)                 # Grok overseer's call: decision, reason, tier, confidence
 
 
 class PriorityPick(Base):

@@ -48,6 +48,9 @@ OWNER_ROUTES = [
     ("post", "/api/paper/backtest/compare", {"hours": 24}),
     ("post", "/api/paper/supervisor/review", None),
     ("post", "/api/paper/supervisor/proposals/1/approve", None),
+    ("post", "/api/paper/supervisor/proposals/1/undo", None),
+    ("post", "/api/paper/overseer/mode/off", None),
+    ("post", "/api/paper/overseer/run", None),
 ]
 # Everyday actions open to every visitor session (OPEN_BASIC_ACTIONS=1, the default).
 OPEN_ROUTES = [
