@@ -14,7 +14,86 @@ const KIND: Record<string, { label: string; badge: string; icon: string }> = {
   promote: { label: "Promote", badge: "badge-green", icon: "🏆" },
   fix_main: { label: "Main account fix", badge: "badge-violet", icon: "🛠️" },
 };
-const STATUS: Record<string, string> = { approved: "badge-green", rejected: "badge-gray", expired: "badge-gray" };
+const STATUS: Record<string, string> = { approved: "badge-green", rejected: "badge-gray", expired: "badge-gray", undone: "badge-amber" };
+const UNDO_H = 72;
+
+/* Grok's call on a proposal: what it decided and why it stops where it does. */
+function GrokCall({ g }: { g: any }) {
+  if (!g) return null;
+  const tone = g.decision === "approve" ? "text-greenx" : g.decision === "reject" ? "text-redx" : "text-dim";
+  return (
+    <p className="text-xs text-ink/80 border-l-2 border-violetx/60 pl-2">
+      <span className="font-semibold text-violetx">Grok:</span>{" "}
+      <span className={tone}>{g.decision}</span>{g.reason ? ` — ${g.reason}` : ""}
+      {g.why && g.tier !== "auto" && <span className="text-dim"> · waits for you: {g.why}</span>}
+    </p>
+  );
+}
+
+const MODE_INFO: Record<string, string> = {
+  off: "Grok doesn't run.",
+  advise: "Grok decides and explains; every change waits for you.",
+  limited: "Grok runs the Strategy Lab on its own. Main-account and safety-setting changes wait for you.",
+  full: "Grok also changes the main account on its own. Safety-setting changes still wait for you.",
+};
+
+/* Grok overseer: reads every account, scorecard and post-mortem and makes the calls. */
+export function GrokOverseerPanel({ onChanged }: { onChanged?: () => void }) {
+  const [k, setK] = useState(0);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const owner = useRole() === "owner";
+  const { data } = useApi(`/paper/overseer?k=${k}`, 60000);
+  if (!data) return null;
+  const r = data.last_result || {};
+  const run = async (path: string, key: string, done: string) => {
+    setBusy(key); setMsg(null);
+    try { await apiPost(path); setMsg(done); setK(k + 1); onChanged?.(); }
+    catch (e: any) { setMsg(`Failed: ${e?.message || e}`); }
+    finally { setBusy(null); }
+  };
+  return (
+    <Panel title={<span>🤖 Grok overseer <span className="panel-sub">— reads everything, makes the calls, within limits you set</span></span>}
+           right={owner && data.enabled && data.mode !== "off" && (
+             <button className="pill-mini !text-violetx !border-violetx/60" disabled={!!busy}
+                     onClick={() => run("/paper/overseer/run", "run", "Grok finished its review.")}>
+               {busy === "run" ? "Grok is reviewing…" : "↻ Run now"}
+             </button>)}>
+      {msg && <div className="px-4 py-2 text-sm text-violetx border-b border-line/50">{msg}</div>}
+      {!data.enabled ? (
+        <div className="px-4 py-3 text-sm text-dim">Grok isn&apos;t configured on the server (GROK_API_KEY and the model names).</div>
+      ) : (
+        <div className="px-4 py-3 space-y-2">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-xs text-dim mr-1">Mode</span>
+            {(data.modes || []).map((m: string) => (
+              <button key={m} disabled={!owner || !!busy || m === data.mode}
+                      className={`pill-mini ${m === data.mode ? "!text-violetx !border-violetx/70 font-semibold" : ""}`}
+                      onClick={() => run(`/paper/overseer/mode/${m}`, `m${m}`, `Mode: ${m}`)}>{m}</button>
+            ))}
+            <span className="text-2xs text-dim ml-auto">
+              {data.limits?.auto_used_24h ?? 0}/{data.limits?.auto_per_day} automatic actions in 24h
+              {data.last_review_ts ? ` · last review ${timeAgo(data.last_review_ts)}` : ""}
+            </span>
+          </div>
+          <div className="text-xs text-dim">{MODE_INFO[data.mode]}</div>
+          {data.summary && <p className="text-sm text-ink/85 leading-snug">{data.summary}</p>}
+          {(r.auto?.length > 0 || r.waiting?.length > 0 || r.locked?.length > 0) && (
+            <div className="text-xs space-y-0.5">
+              {(r.auto || []).map((t: string, i: number) => <div key={`a${i}`} className="text-greenx">✅ <span className="text-ink/85">{t}</span></div>)}
+              {(r.waiting || []).map((t: string, i: number) => <div key={`w${i}`} className="text-amberx">⏳ <span className="text-ink/85">{t}</span></div>)}
+              {(r.locked || []).map((t: string, i: number) => <div key={`l${i}`} className="text-dim">🔒 refused: {t}</div>)}
+            </div>
+          )}
+          <div className="text-2xs text-dim">
+            Every {data.interval_h}h. Never Grok&apos;s, in any mode: real money, API keys, AI budgets, the safety gate.
+            Anything Grok does can be undone for {UNDO_H}h from the decision log below. Virtual funds only.
+          </div>
+        </div>
+      )}
+    </Panel>
+  );
+}
 
 function Stats({ s, label }: { s: any; label?: string }) {
   if (!s) return null;
@@ -89,11 +168,13 @@ export function SupervisorPanel({ onChanged }: { onChanged?: () => void }) {
               <div key={p.id} className="px-4 py-3 space-y-1.5">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className={`badge ${kd.badge}`}>{kd.icon} {kd.label}</span>
+                  {p.origin === "grok" && <span className="badge badge-violet !text-2xs">🤖 Grok</span>}
                   <span className="font-semibold text-sm">{p.title}</span>
                   <span className="text-2xs text-dim ml-auto">{timeAgo(p.created_ts)}</span>
                 </div>
                 <p className="text-sm text-ink/80 leading-snug">{p.reason}</p>
                 {p.ai_note && <p className="text-xs text-ink/75 border-l-2 border-cyanx/50 pl-2">🤖 {p.ai_note}</p>}
+                <GrokCall g={p.grok} />
                 <Evidence p={p} />
                 {owner ? (
                   <div className="flex gap-2 pt-1">
@@ -119,10 +200,19 @@ export function SupervisorPanel({ onChanged }: { onChanged?: () => void }) {
           {showLog && (
             <div className="px-4 pb-3 space-y-1">
               {log.map((p) => (
-                <div key={p.id} className="text-xs flex items-center gap-2 flex-wrap">
-                  <span className={`badge ${STATUS[p.status] || "badge-gray"} !text-2xs`}>{p.status}</span>
-                  <span className="text-ink/80">{p.title}</span>
-                  <span className="text-2xs text-dim ml-auto">{p.decided_ts ? timeAgo(p.decided_ts) : ""}</span>
+                <div key={p.id} className="text-xs space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className={`badge ${STATUS[p.status] || "badge-gray"} !text-2xs`}>{p.status}</span>
+                    {p.decided_by === "grok" && <span className="badge badge-violet !text-2xs">by Grok</span>}
+                    <span className="text-ink/80">{p.title}</span>
+                    <span className="text-2xs text-dim ml-auto">{p.decided_ts ? timeAgo(p.decided_ts) : ""}</span>
+                    {owner && p.status === "approved" && p.decided_ts && Date.now() / 1000 - p.decided_ts < UNDO_H * 3600 && (
+                      <button className="pill-mini !text-2xs" disabled={!!busy}
+                              onClick={() => act(`/paper/supervisor/proposals/${p.id}/undo`, `u${p.id}`, `Undone: ${p.title}`)}>
+                        {busy === `u${p.id}` ? "undoing…" : "↩ Undo"}</button>
+                    )}
+                  </div>
+                  {p.decided_by === "grok" && p.grok?.reason && <div className="text-2xs text-dim pl-1">Grok: {p.grok.reason}</div>}
                 </div>
               ))}
             </div>

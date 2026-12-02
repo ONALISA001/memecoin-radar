@@ -991,6 +991,17 @@ async def tick() -> dict:
     except Exception as exc:                      # the supervisor must never break a tick
         log.error("strategy supervisor failed: %s", exc)
     try:
+        from ..providers import llm as _llm
+        if _llm.grok_enabled():
+            from .. import config
+            from ..paper import grok_overseer
+            with SessionLocal() as _db:
+                _mkt = latest_market_map(_db)
+            stats["grok_overseer"] = await grok_overseer.run_scheduled(
+                SessionLocal, _mkt, config.GROK_OVERSEER_INTERVAL_H)
+    except Exception as exc:                      # the overseer must never break a tick
+        log.error("Grok overseer failed: %s", exc)
+    try:
         stats["risk_alerts"] = await risk_alerts_svc.run_risk_alerts(SessionLocal)
     except Exception as exc:                      # risk alerts must never break a tick
         log.error("risk alerts failed: %s", exc)

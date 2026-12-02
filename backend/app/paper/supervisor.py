@@ -95,7 +95,7 @@ def _recent_fps(db, user_id: int, now: int) -> set[str]:
     for fp, status, decided, created in rows:
         if status == "pending":
             out.add(fp)
-        elif status in ("rejected", "expired") and now - (decided or created or 0) < REPROPOSE_AFTER_H * 3600:
+        elif status in ("rejected", "expired", "undone") and now - (decided or created or 0) < REPROPOSE_AFTER_H * 3600:
             out.add(fp)
         elif status == "approved":
             out.add(fp)          # an approved change never needs proposing twice
@@ -221,8 +221,9 @@ def expire(db, user_id: int, now: int) -> int:
     return len(rows)
 
 
-def decide(db, user_id: int, proposal_id: int, approve: bool, now: int | None = None) -> StrategyProposal:
-    """Approve (carry it out) or reject a pending proposal."""
+def decide(db, user_id: int, proposal_id: int, approve: bool, now: int | None = None,
+           by: str = "owner") -> StrategyProposal:
+    """Approve (carry it out) or reject a pending proposal. by: owner | grok (the overseer)."""
     now = now or int(time.time())
     p = db.execute(select(StrategyProposal).where(StrategyProposal.id == proposal_id,
                                                   StrategyProposal.user_id == user_id)).scalar_one_or_none()
@@ -230,7 +231,8 @@ def decide(db, user_id: int, proposal_id: int, approve: bool, now: int | None = 
         raise LookupError("proposal not found")
     if p.status != "pending":
         raise ValueError(f"proposal is already {p.status}")
-    p.decided_ts = now
+    p.decided_ts, p.decided_by = now, by
+    who = "Grok (overseer)" if by == "grok" else "your approval"
     if not approve:
         p.status = "rejected"
         db.flush()
@@ -240,7 +242,7 @@ def decide(db, user_id: int, proposal_id: int, approve: bool, now: int | None = 
     if p.kind == "retire":
         acct.active = False
         PE._event(db, acct, None, None, "SYSTEM", f"⏹️ STRATEGY RETIRED — {_name(db, acct)}",
-                  f"Retired by your approval: {p.reason}", {"proposal": p.id})
+                  f"Retired by {who}: {p.reason}", {"proposal": p.id})
         result = {"retired_account": acct.id}
     elif p.kind == "challenger":
         settings = dict((p.change_json or {}).get("settings") or {})
@@ -260,14 +262,60 @@ def decide(db, user_id: int, proposal_id: int, approve: bool, now: int | None = 
         if parent is not None:
             parent.active = False
             PE._event(db, parent, None, None, "SYSTEM", f"⏹️ STRATEGY REPLACED — {_name(db, parent)}",
-                      f"Replaced by {_name(db, acct)} (your approval).", {"proposal": p.id})
+                      f"Replaced by {_name(db, acct)} ({who}).", {"proposal": p.id})
         acct.label = (acct.label or "").replace("Challenger", "Promoted")[:64]
         result = {"retired_account": parent.id if parent else None, "promoted_account": acct.id}
     elif p.kind == "fix_main":
         diff = (p.change_json or {}).get("diff") or {}
+        before = PE.settings_for(acct)
         version = PE.apply_settings(db, acct, {**(acct.settings_json or {}), **diff})
-        result = {"applied": diff, "strategy_version": version}
+        result = {"applied": diff, "previous": {k: before.get(k) for k in diff}, "strategy_version": version}
     p.status, p.result_json = "approved", result
+    db.flush()
+    return p
+
+
+UNDO_WINDOW_H = 72
+
+
+def undo(db, user_id: int, proposal_id: int, now: int | None = None) -> StrategyProposal:
+    """Reverse an approved proposal (yours or Grok's) within UNDO_WINDOW_H: retired accounts come
+    back, a started challenger stops, a main-account fix restores the previous values."""
+    now = now or int(time.time())
+    p = db.execute(select(StrategyProposal).where(StrategyProposal.id == proposal_id,
+                                                  StrategyProposal.user_id == user_id)).scalar_one_or_none()
+    if p is None:
+        raise LookupError("proposal not found")
+    if p.status != "approved":
+        raise ValueError(f"only an approved change can be undone (this one is {p.status})")
+    if now - (p.decided_ts or 0) > UNDO_WINDOW_H * 3600:
+        raise ValueError(f"older than {UNDO_WINDOW_H}h; change it by hand instead")
+    res = dict(p.result_json or {})
+    undone: dict = {}
+    if res.get("retired_account"):
+        a = db.get(DemoAccount, res["retired_account"])
+        if a is not None:
+            a.active = True
+            PE._event(db, a, None, None, "SYSTEM", f"↩️ STRATEGY RESTORED — {_name(db, a)}",
+                      "An earlier retirement was undone.", {"proposal": p.id})
+            undone["restored_account"] = a.id
+    if res.get("challenger_account"):
+        a = db.get(DemoAccount, res["challenger_account"])
+        if a is not None:
+            a.active = False
+            PE._event(db, a, None, None, "SYSTEM", f"↩️ CHALLENGER STOPPED — {_name(db, a)}",
+                      "Its start was undone.", {"proposal": p.id})
+            undone["stopped_account"] = a.id
+    if res.get("promoted_account"):
+        a = db.get(DemoAccount, res["promoted_account"])
+        if a is not None:
+            a.label = (a.label or "").replace("Promoted", "Challenger")[:64]
+    if p.kind == "fix_main" and res.get("previous") is not None:
+        acct = db.get(DemoAccount, p.account_id)
+        undone["version"] = PE.apply_settings(db, acct, {**(acct.settings_json or {}), **res["previous"]})
+        undone["restored"] = res["previous"]
+    p.status, p.decided_ts = "undone", now
+    p.result_json = {**res, "undo": undone}
     db.flush()
     return p
 
@@ -276,7 +324,8 @@ def proposal_dict(p: StrategyProposal) -> dict:
     return {"id": p.id, "kind": p.kind, "status": p.status, "title": p.title, "reason": p.reason,
             "evidence": p.evidence_json, "change": (p.change_json or {}).get("diff") if p.change_json else None,
             "ai_note": p.ai_note, "created_ts": p.created_ts, "decided_ts": p.decided_ts,
-            "result": p.result_json, "account_id": p.account_id}
+            "result": p.result_json, "account_id": p.account_id, "origin": p.origin or "rules",
+            "decided_by": p.decided_by, "grok": p.grok_json}
 
 
 def listing(db, user_id: int, now: int | None = None) -> dict:
