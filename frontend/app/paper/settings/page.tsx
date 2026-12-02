@@ -46,6 +46,7 @@ const GROUPS: { title: string; fields: [string, string, string][] }[] = [
       ["verdict_sizing", "Size by AI conviction", "1 = Strong/high full size … Watch/low 40%"],
       ["verdict_exit", "Exit on AI downgrade", "1 = sell if re-judged Avoid / Rug risk"],
       ["verdict_ai_only", "AI debate verdicts only", "1 = ignore rule-based verdicts (safety gate still counts)"],
+      ["verdict_grok_only", "Grok verdicts only", "1 = trade on Grok's own verdicts (2nd AI; safety gate still counts)"],
     ],
   },
   {

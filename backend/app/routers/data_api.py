@@ -888,13 +888,17 @@ def token_verdict(address: str, db: Session = Depends(get_db)):
     """Latest AI verdict (bull / bear / judge, or rules / safety gate) and recent history."""
     from ..models import TokenVerdict
     token = get_token_or_404(db, address)
-    rows = db.execute(select(TokenVerdict).where(TokenVerdict.token_id == token.id)
+    rows = db.execute(select(TokenVerdict).where(TokenVerdict.token_id == token.id,
+                                                 TokenVerdict.source != "grok")
                       .order_by(TokenVerdict.id.desc()).limit(10)).scalars().all()
     if not rows:
         return {"available": False, "reason": "no verdict yet"}
+    grok = db.execute(select(TokenVerdict).where(TokenVerdict.token_id == token.id,
+                                                 TokenVerdict.source == "grok")
+                      .order_by(TokenVerdict.id.desc()).limit(1)).scalars().first()
     from ..models import VerdictOutcome
     outs = {o.verdict_id: o for o in db.execute(select(VerdictOutcome).where(
-        VerdictOutcome.verdict_id.in_([r.id for r in rows]))).scalars().all()}
+        VerdictOutcome.verdict_id.in_([r.id for r in rows] + ([grok.id] if grok else [])))).scalars().all()}
     def with_outcome(r, full=False):
         d, o = _verdict_json(r, full), outs.get(r.id)
         d["outcome"] = None if o is None else {
@@ -905,6 +909,8 @@ def token_verdict(address: str, db: Session = Depends(get_db)):
         return d
     return {"available": True, "latest": with_outcome(rows[0], full=True),
             "history": [with_outcome(r) for r in rows[1:]],
+            # Grok's independent verdict (second AI), on the evidence it was given
+            "grok": with_outcome(grok, full=True) if grok else None,
             "disclaimer": "Research label from real on-chain and market evidence. Not a buy or sell signal."}
 
 
@@ -927,7 +933,8 @@ def verdicts(rating: Optional[str] = None, limit: int = 50,
     import datetime as _dt
     from ..models import Token, TokenVerdict
     from sqlalchemy import func as _f
-    sub = select(TokenVerdict.token_id, _f.max(TokenVerdict.id).label("mid")).group_by(TokenVerdict.token_id).subquery()
+    sub = (select(TokenVerdict.token_id, _f.max(TokenVerdict.id).label("mid"))
+           .where(TokenVerdict.source != "grok").group_by(TokenVerdict.token_id).subquery())
     base = (select(TokenVerdict, Token).join(sub, TokenVerdict.id == sub.c.mid)
             .join(Token, Token.id == TokenVerdict.token_id))
     count_q = select(TokenVerdict.rating).join(sub, TokenVerdict.id == sub.c.mid)

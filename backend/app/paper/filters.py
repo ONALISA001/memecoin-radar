@@ -26,10 +26,17 @@ VERDICT_SIZE = {("STRONG_WATCH", "high"): 1.0, ("STRONG_WATCH", "medium"): 0.85,
 # hard-fail gate. Rules verdicts are ignored so they can't override the AI's call.
 AI_PICK_SOURCES = ("llm",)
 AI_SAFETY_SOURCES = ("llm", "gate")
+# verdict_grok_only: the same, but on Grok's independent verdicts (second AI) instead.
+GROK_PICK_SOURCES = ("grok",)
+GROK_SAFETY_SOURCES = ("grok", "gate")
+# "any source" means the main verdict's sources: Grok's calls only count where asked for.
+MAIN_SOURCES = ("llm", "rules", "gate")
 
 
 def verdict_sources(settings: dict, purpose: str) -> tuple[str, ...] | None:
-    """None = every source (default). purpose: 'pick' or 'safety'."""
+    """None = every main source (default; Grok excluded). purpose: 'pick' or 'safety'."""
+    if settings.get("verdict_grok_only"):
+        return GROK_PICK_SOURCES if purpose == "pick" else GROK_SAFETY_SOURCES
     if not settings.get("verdict_ai_only"):
         return None
     return AI_PICK_SOURCES if purpose == "pick" else AI_SAFETY_SOURCES
@@ -39,10 +46,9 @@ def latest_verdict(db, token_id: int, now: int | None = None,
                    sources: tuple[str, ...] | None = None) -> dict | None:
     """The coin's most recent verdict as a small dict (rating, confidence, source, id,
     created_ts, age_h). REVIEW is skipped: it means "not enough data", not a call.
-    sources: only verdicts from these sources (None = any)."""
+    sources: only verdicts from these sources (None = any main source, Grok excluded)."""
     q = db.query(TokenVerdict).filter(TokenVerdict.token_id == token_id, TokenVerdict.rating != "REVIEW")
-    if sources:
-        q = q.filter(TokenVerdict.source.in_(sources))
+    q = q.filter(TokenVerdict.source.in_(sources or MAIN_SOURCES))
     v = q.order_by(TokenVerdict.id.desc()).first()
     if v is None or v.created_at is None:
         return None
@@ -97,9 +103,11 @@ def strategy_checks(db, settings: dict, token: Token, mkt: dict, now: int) -> li
     if vf or block:
         max_age = float(s.get("verdict_max_age_h") or 0) or 1e9
         ai_only = bool(s.get("verdict_ai_only"))
+        grok_only = bool(s.get("verdict_grok_only"))
 
         def label(v):
-            src = " AI" if ai_only and v["source"] == "llm" else ""
+            src = (" Grok" if v["source"] == "grok" else
+                   " AI" if ai_only and v["source"] == "llm" else "")
             return f"{v['rating'].replace('_', ' ').title()}{src} ({v['confidence']}, {v['age_h']:.1f}h old)"
         if block:
             v = latest_verdict(db, token.id, now, verdict_sources(s, "safety"))
@@ -111,7 +119,8 @@ def strategy_checks(db, settings: dict, token: Token, mkt: dict, now: int) -> li
             fresh = v is not None and v["age_h"] <= max_age
             want = GOOD_VERDICTS.get(vf, GOOD_VERDICTS[1])
             ok = fresh and v["rating"] in want
-            none = "no AI-debate verdict yet" if ai_only else "no verdict yet"
+            none = ("no Grok verdict yet" if grok_only else
+                    "no AI-debate verdict yet" if ai_only else "no verdict yet")
             out.append(("AI verdict", ok, f"rated {label(v)}" if fresh else
                         (none if v is None else f"verdict too old ({v['age_h']:.1f}h > {max_age:g}h)")))
     cf = int(s.get("creator_filter") or 0)
