@@ -1,6 +1,7 @@
 """Paper-trading API (v4 §11–§19, §23–§25, §32). Virtual funds only."""
 from __future__ import annotations
 
+import asyncio
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -537,6 +538,8 @@ def paper_overseer(db: Session = Depends(get_db), user: User = Depends(get_curre
     from ..providers import llm as llm_mod
     st = GO.get_state(db)
     return {"enabled": llm_mod.grok_enabled(), "mode": st["mode"], "modes": list(GO.MODES),
+            "running": GO.is_running(user.id), "last_error": st.get("last_error"),
+            "last_error_ts": st.get("last_error_ts"),
             "last_review_ts": st.get("last_review_ts"), "summary": st.get("last_summary"),
             "last_result": st.get("last_result"), "interval_h": config.GROK_OVERSEER_INTERVAL_H,
             "limits": {"auto_per_review": config.GROK_OVERSEER_MAX_AUTO,
@@ -566,12 +569,13 @@ async def paper_overseer_run(db: Session = Depends(get_db), user: User = Depends
     from ..providers import llm as llm_mod
     if not llm_mod.grok_enabled():
         raise HTTPException(409, "Grok isn't configured (GROK_API_KEY and the model names)")
-    market = _summary_map(db)
-    try:
-        res = await GO.review(SessionLocal, user.id, market, llm_mod.grok_client(), config.GROK_JUDGE_MODEL)
-    except llm_mod.LLMError as exc:
-        raise HTTPException(502, f"Grok review failed: {exc}")
-    return {"ok": True, **res}
+    if GO.get_state(db)["mode"] == "off":
+        raise HTTPException(409, "the overseer is off; pick another mode first")
+    market = await asyncio.to_thread(_summary_map, db)
+    started = GO.run_now(SessionLocal, user.id, market)
+    return {"ok": True, "started": started,
+            "message": "Grok is reviewing; results appear in the panel in about a minute." if started
+            else "A Grok review is already running."}
 
 
 @router.post("/paper/resume", dependencies=[Depends(require_user)])

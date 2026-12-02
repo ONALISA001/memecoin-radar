@@ -178,7 +178,7 @@ def review(db, user_id: int, market: dict, now: int | None = None, backtest: boo
     if eligible and len(testing) < MAX_CHALLENGERS:
         best = max(eligible, key=lambda a: _score(stats[a.id]))
         settings = PE.settings_for(best)
-        suggs = PM.summary(db, best.id, settings, now=now).get("suggestions") or []
+        suggs = [s for s in PM.summary(db, best.id, settings, now=now).get("suggestions") or [] if s.get("setting")]
         for sg in suggs[:2]:
             change = _change_from(sg)
             if all(settings.get(k) == v for k, v in change.items()):
@@ -201,7 +201,8 @@ def review(db, user_id: int, market: dict, now: int | None = None, backtest: boo
 
     # 4) post-mortem fixes for the main account
     msettings = PE.settings_for(main)
-    for sg in (PM.summary(db, main.id, msettings, now=now).get("suggestions") or [])[:2]:
+    for sg in [s for s in PM.summary(db, main.id, msettings, now=now).get("suggestions") or []
+               if s.get("setting")][:2]:
         change = _change_from(sg)
         if all(msettings.get(k) == v for k, v in change.items()):
             continue
