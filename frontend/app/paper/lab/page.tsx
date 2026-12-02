@@ -4,7 +4,7 @@ import { useState } from "react";
 import { apiPost, useApi } from "@/lib/api";
 import { Empty, Panel } from "@/components/ui";
 import { SimStrip, usd, pnlCls } from "@/components/paper";
-import { SupervisorPanel } from "@/components/supervisor";
+import { GrokOverseerPanel, SupervisorPanel } from "@/components/supervisor";
 
 const pct = (v?: number | null) => (v == null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`);
 const EXIT_LABEL: Record<string, string> = {
@@ -187,6 +187,7 @@ export default function StrategyLabPage() {
           Profit factor = gross wins ÷ gross losses (above 1 = profitable).
         </div>
       </Panel>
+      {data?.running && <GrokOverseerPanel onChanged={() => setK(k + 1)} />}
       {data?.running && <SupervisorPanel onChanged={() => setK(k + 1)} />}
       {data?.running && <LabVerdict k={k} />}
       {data?.running && <WinningPatterns k={k} />}
