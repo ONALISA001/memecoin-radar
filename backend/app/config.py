@@ -269,6 +269,9 @@ GROK_DAILY_MAX = int(os.getenv("GROK_DAILY_MAX", "40"))                         
 GROK_X_SEARCH = os.getenv("GROK_X_SEARCH", "1") == "1"
 GROK_X_DAYS = int(os.getenv("GROK_X_DAYS", "2"))
 GROK_X_MAX_TURNS = int(os.getenv("GROK_X_MAX_TURNS", "2"))
+# Daily limits (rolling 24h). Past either one, Grok's verdicts go ahead without X.
+GROK_X_DAILY_MAX = int(os.getenv("GROK_X_DAILY_MAX", "30"))          # X searches
+GROK_X_DAILY_POSTS = int(os.getenv("GROK_X_DAILY_POSTS", "1500"))    # posts fetched (what xAI bills)
 # Grok overseer (paper/grok_overseer.py): reads every account, scorecard and post-mortem, decides on
 # the supervisor's proposals and makes its own. What it may do alone depends on the mode (changeable
 # in the app; this is the starting value): off | advise (you approve everything) | limited (Strategy
