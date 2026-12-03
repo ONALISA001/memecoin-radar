@@ -260,3 +260,34 @@ def test_grok_verdict_includes_x_findings(coin, monkeypatch):
         assert g.evidence_json["x_social"]["rug_warnings"] is True
         main = db.query(TokenVerdict).filter_by(token_id=tid, source="rules").one()
         assert "x_social" not in main.evidence_json          # only Grok saw X
+
+
+def test_x_search_daily_limits(coin, monkeypatch):
+    """Past the daily search or post limit, Grok's verdicts go ahead without searching X."""
+    tid, add = coin
+    for k, v in (("GROK_QUICK_MODEL", "gq"), ("GROK_JUDGE_MODEL", "gj"), ("GROK_VERDICT_PER_TICK", 1),
+                 ("GROK_DAILY_MAX", 10_000), ("GROK_X_SEARCH", True)):
+        monkeypatch.setattr(config, k, v)
+
+    async def fake_debate(ev, llm, quick, judge, track_record=None):
+        return {"rating": "NEUTRAL", "confidence": "low", "source": "llm", "reason": "r",
+                "positives": [], "risks": [], "bull": "b", "bear": "r", "llm_rating": "NEUTRAL"}
+    monkeypatch.setattr(AV.V, "debate", fake_debate)
+    with SessionLocal() as db:
+        searches, posts = AV.x_used_24h(db)
+    # one search left under the cap: the first coin searches X, the second doesn't
+    monkeypatch.setattr(config, "GROK_X_DAILY_MAX", searches + 1)
+    monkeypatch.setattr(config, "GROK_X_DAILY_POSTS", 10 ** 9)
+    fx = FakeX(json.dumps(X_REPLY))
+    add("WATCH", "rules", 5, ev_hash="lim1")
+    r1 = asyncio.run(AV.run_grok_verdicts(SessionLocal, llm=fx))
+    add("WATCH", "rules", 1, ev_hash="lim2")
+    r2 = asyncio.run(AV.run_grok_verdicts(SessionLocal, llm=fx))
+    assert r1["x_searches"] == 1 and r2.get("x_skipped") == 1 and len(fx.prompts) == 1
+    assert r2["x_used_24h"]["searches"] == searches + 1
+    with SessionLocal() as db:
+        rows = db.query(TokenVerdict).filter_by(token_id=tid, source="grok").order_by(TokenVerdict.id).all()
+        assert rows[0].evidence_json["x_social"]["status"] == "ok"
+        assert rows[1].evidence_json["x_social"]["status"] == "skipped"
+        assert "search limit" in rows[1].evidence_json["x_social"]["reason"]
+        assert AV.x_limit_reached(0, config.GROK_X_DAILY_POSTS) is not None   # post limit too

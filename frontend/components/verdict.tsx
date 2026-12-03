@@ -127,6 +127,7 @@ export function VerdictPanel({ address }: { address: string }) {
 const X_TONE: Record<string, string> = { bullish: "text-greenx", bearish: "text-redx", mixed: "text-amberx" };
 function XSocial({ x }: { x: any }) {
   if (!x) return null;
+  if (x.status === "skipped") return <div className="text-2xs text-dim">On X: not searched, {x.reason}.</div>;
   if (x.status !== "ok") return <div className="text-2xs text-dim">On X: search unavailable for this call.</div>;
   const host = (u: string) => { try { return new URL(u).pathname.split("/")[1] || "post"; } catch { return "post"; } };
   return (

@@ -246,6 +246,27 @@ async def x_social(llm, symbol: str | None, address: str, now: dt.datetime | Non
     return out
 
 
+def x_used_24h(db, now: dt.datetime | None = None) -> tuple[int, int]:
+    """(X searches, posts fetched) in the last 24h, from Grok's stored verdicts."""
+    since = (now or dt.datetime.utcnow()) - dt.timedelta(hours=24)
+    searches = posts = 0
+    for (ev,) in db.execute(select(TokenVerdict.evidence_json).where(
+            TokenVerdict.source == GROK, TokenVerdict.created_at >= since)).all():
+        x = (ev or {}).get("x_social") or {}
+        if x.get("status") == "ok":
+            searches += 1
+            posts += int(x.get("posts_fetched") or 0)
+    return searches, posts
+
+
+def x_limit_reached(searches: int, posts: int) -> str | None:
+    if searches >= config.GROK_X_DAILY_MAX:
+        return f"daily X search limit reached ({config.GROK_X_DAILY_MAX} searches)"
+    if posts >= config.GROK_X_DAILY_POSTS:
+        return f"daily X post limit reached ({config.GROK_X_DAILY_POSTS} posts)"
+    return None
+
+
 async def run_grok_verdicts(session_factory, llm=None) -> dict:
     """Grok's own bull / bear / judge debate for up to GROK_VERDICT_PER_TICK coins
     (GROK_DAILY_MAX per 24h). Stored as source="grok" beside, never instead of, the main verdict."""
@@ -256,6 +277,7 @@ async def run_grok_verdicts(session_factory, llm=None) -> dict:
             Token.id.in_([m.token_id for m in todo]))).scalars().all()} if todo else {}
         jobs = [(m.token_id, m.evidence_json, m.evidence_hash, m.price_at, m.mcap_at, m.liquidity_at,
                  toks[m.token_id].symbol, toks[m.token_id].address) for m in todo]
+        x_searches, x_posts = x_used_24h(db) if config.GROK_X_SEARCH else (0, 0)
     res = {"due": len(todo), "done": 0, "errors": 0, "budget_left": left}
     if not jobs:
         return res
@@ -263,10 +285,17 @@ async def run_grok_verdicts(session_factory, llm=None) -> dict:
     for tid, ev, h, price, mcap, liq, symbol, address in jobs:
         if config.GROK_X_SEARCH:
             # Grok's own extra evidence: the main verdict's evidence plus what X is saying now
-            ev = {**ev, "x_social": await x_social(llm, symbol, address)}
-            if ev["x_social"]["status"] == "ok":
-                res["x_searches"] = res.get("x_searches", 0) + 1
-                res["x_posts"] = res.get("x_posts", 0) + ev["x_social"]["posts_fetched"]
+            limit = x_limit_reached(x_searches, x_posts)
+            if limit:
+                ev = {**ev, "x_social": {"status": "skipped", "reason": limit, "source": "x search (grok)"}}
+                res["x_skipped"] = res.get("x_skipped", 0) + 1
+            else:
+                ev = {**ev, "x_social": await x_social(llm, symbol, address)}
+                if ev["x_social"]["status"] == "ok":
+                    x_searches += 1
+                    x_posts += ev["x_social"]["posts_fetched"]
+                    res["x_searches"] = res.get("x_searches", 0) + 1
+                    res["x_posts"] = res.get("x_posts", 0) + ev["x_social"]["posts_fetched"]
         try:
             out = await V.debate(ev, llm, config.GROK_QUICK_MODEL, config.GROK_JUDGE_MODEL)
         except llm_mod.LLMError as exc:
@@ -285,6 +314,9 @@ async def run_grok_verdicts(session_factory, llm=None) -> dict:
             db.commit()
         res["done"] += 1
     res["calls"] = getattr(llm, "calls", 0)
+    if config.GROK_X_SEARCH:
+        res["x_used_24h"] = {"searches": x_searches, "max": config.GROK_X_DAILY_MAX,
+                             "posts": x_posts, "max_posts": config.GROK_X_DAILY_POSTS}
     return res
 
 
