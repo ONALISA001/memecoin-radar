@@ -87,6 +87,39 @@ class LLMClient:
         except Exception as exc:
             raise LLMError(_scrub(f"{type(exc).__name__}: {exc}", self.api_key)[:200]) from None
 
+    async def x_search(self, prompt: str, model: str, from_date: str, max_turns: int = 2,
+                       timeout: float = 90.0) -> dict:
+        """xAI Responses API with the server-side x_search tool (Grok searches X itself).
+        Returns {"text", "citations": [urls], "posts_fetched"}. Raises LLMError."""
+        self.calls += 1
+        base = (self.base_url or "https://api.x.ai/v1").rstrip("/")
+        try:
+            async with httpx.AsyncClient(timeout=timeout, transport=self.transport) as c:
+                r = await c.post(f"{base}/responses", headers={"Authorization": f"Bearer {self.api_key}"},
+                                 json={"model": model, "input": [{"role": "user", "content": prompt}],
+                                       "tools": [{"type": "x_search", "from_date": from_date}],
+                                       "max_turns": max_turns})
+                r.raise_for_status()
+                body = r.json()
+        except Exception as exc:
+            raise LLMError(_scrub(f"{type(exc).__name__}: {exc}", self.api_key)[:200]) from None
+        texts, urls = [], []
+        for item in body.get("output") or []:
+            if item.get("type") != "message":
+                continue
+            for part in item.get("content") or []:
+                if part.get("type") == "output_text":
+                    texts.append(part.get("text") or "")
+                    urls += [a.get("url") for a in part.get("annotations") or [] if a.get("url")]
+        urls += [u if isinstance(u, str) else (u or {}).get("url") for u in body.get("citations") or []]
+        u = body.get("usage") or {}
+        self.tokens_in += int(u.get("input_tokens") or 0)
+        self.tokens_out += int(u.get("output_tokens") or 0)
+        tools = u.get("server_side_tool_usage_details") or {}
+        return {"text": strip_reasoning("".join(texts)),
+                "citations": list(dict.fromkeys(x for x in urls if x)),
+                "posts_fetched": int(tools.get("x_posts_fetched") or 0)}
+
 
 def grok_client(transport: httpx.AsyncBaseTransport | None = None) -> LLMClient:
     """Client for xAI's OpenAI-compatible API (the key stays server-side)."""

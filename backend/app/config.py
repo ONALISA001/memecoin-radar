@@ -262,6 +262,16 @@ GROK_QUICK_MODEL = os.getenv("GROK_QUICK_MODEL", "").strip() or GROK_MODEL    # 
 GROK_JUDGE_MODEL = os.getenv("GROK_JUDGE_MODEL", "").strip() or GROK_MODEL    # judge
 GROK_VERDICT_PER_TICK = int(os.getenv("GROK_VERDICT_PER_TICK", "1"))           # 3 calls each
 GROK_DAILY_MAX = int(os.getenv("GROK_DAILY_MAX", "40"))                         # Grok verdicts per 24h
+# X search in Grok's verdicts: before its debate Grok searches X (last GROK_X_DAYS days) for the coin
+# and adds a structured read (mentions, trend, tone, paid promotion, rug warnings, links) to its
+# evidence. Only Grok sees it; the safety caps still apply. Billed by xAI per post fetched
+# (~$5 per 1,000 posts) on top of tokens; GROK_X_MAX_TURNS caps the search rounds per coin.
+GROK_X_SEARCH = os.getenv("GROK_X_SEARCH", "1") == "1"
+GROK_X_DAYS = int(os.getenv("GROK_X_DAYS", "2"))
+GROK_X_MAX_TURNS = int(os.getenv("GROK_X_MAX_TURNS", "2"))
+# Daily limits (rolling 24h). Past either one, Grok's verdicts go ahead without X.
+GROK_X_DAILY_MAX = int(os.getenv("GROK_X_DAILY_MAX", "30"))          # X searches
+GROK_X_DAILY_POSTS = int(os.getenv("GROK_X_DAILY_POSTS", "1500"))    # posts fetched (what xAI bills)
 # Grok overseer (paper/grok_overseer.py): reads every account, scorecard and post-mortem, decides on
 # the supervisor's proposals and makes its own. What it may do alone depends on the mode (changeable
 # in the app; this is the starting value): off | advise (you approve everything) | limited (Strategy
