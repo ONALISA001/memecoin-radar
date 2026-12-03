@@ -196,8 +196,11 @@ def briefing(db, user_id: int, market: dict, now: int) -> dict:
     mine = db.execute(select(StrategyProposal).where(
         StrategyProposal.user_id == user_id, StrategyProposal.origin == "grok")
         .order_by(StrategyProposal.id.desc()).limit(8)).scalars().all()
+    # Rules first: if anything has to be trimmed it is account detail, never what Grok may do.
     return {
         "now_utc": dt.datetime.utcfromtimestamp(now).isoformat(timespec="minutes"),
+        "allowed_settings": {k: list(v) for k, v in BOUNDS.items()},
+        "safety_settings_need_owner": sorted(SAFETY),
         "main_account": acct_info(main, True),
         "lab_accounts": [acct_info(a) for a in accts],
         "verdict_scorecard_7d": score,
@@ -208,9 +211,44 @@ def briefing(db, user_id: int, market: dict, now: int) -> dict:
                                "evidence": p.evidence_json} for p in pending],
         "your_recent_decisions": [{"title": p.title, "status": p.status, "decided_by": p.decided_by,
                                    "reason": (p.grok_json or {}).get("reason")} for p in mine],
-        "allowed_settings": {k: list(v) for k, v in BOUNDS.items()},
-        "safety_settings_need_owner": sorted(SAFETY),
     }
+
+
+BRIEF_MAX_CHARS = 40000
+
+
+def fit_briefing(brief: dict, limit: int = BRIEF_MAX_CHARS) -> str:
+    """The briefing as valid JSON within `limit` characters. Trims the least useful detail first
+    (settings of small-sample Lab accounts, proposal evidence, then the smallest Lab accounts),
+    never the rules (allowed_settings, safety settings), the main account or pending proposals."""
+    def dump(b):
+        return json.dumps(b, default=str)
+
+    out = dump(brief)
+    if len(out) <= limit:
+        return out
+    b = json.loads(out)                       # deep copy
+    labs = b.get("lab_accounts") or []
+    trades = lambda a: (a.get("stats") or {}).get("trades") or 0
+    steps = [
+        lambda: [a.pop("settings_changed_from_default", None) for a in labs if trades(a) < 30],
+        lambda: [a.pop("settings_changed_from_default", None) for a in labs],
+        lambda: [p.pop("evidence", None) for p in b.get("pending_proposals") or []],
+        lambda: b.update(your_recent_decisions=(b.get("your_recent_decisions") or [])[:3]),
+        lambda: b.pop("main_account_postmortem_lessons", None),
+    ]
+    for step in steps:
+        step()
+        out = dump(b)
+        if len(out) <= limit:
+            return out
+    # still too big: keep the Lab accounts with the most trades
+    labs.sort(key=trades, reverse=True)
+    while labs and len(out) > limit:
+        labs.pop()
+        b["lab_accounts_dropped_for_space"] = b.get("lab_accounts_dropped_for_space", 0) + 1
+        out = dump(b)
+    return out
 
 
 SYSTEM = (
@@ -262,7 +300,7 @@ async def review(session_factory, user_id: int, market: dict, llm, model: str,
         if prep is None:
             return {"status": "off"}
         mode, brief = prep
-        raw = await llm.complete(SYSTEM, "BRIEFING:\n" + json.dumps(brief, default=str)[:14000], model, 1500)
+        raw = await llm.complete(SYSTEM, "BRIEFING:\n" + fit_briefing(brief), model, 1500)
         out = extract_json(raw, want_key="summary")
         return await asyncio.to_thread(_apply, session_factory, user_id, market, mode, out, now)
     finally:
