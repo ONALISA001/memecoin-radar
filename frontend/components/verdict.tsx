@@ -123,6 +123,38 @@ export function VerdictPanel({ address }: { address: string }) {
   );
 }
 
+/* What Grok found on X before its verdict (its own extra evidence; unverified). */
+const X_TONE: Record<string, string> = { bullish: "text-greenx", bearish: "text-redx", mixed: "text-amberx" };
+function XSocial({ x }: { x: any }) {
+  if (!x) return null;
+  if (x.status !== "ok") return <div className="text-2xs text-dim">On X: search unavailable for this call.</div>;
+  const host = (u: string) => { try { return new URL(u).pathname.split("/")[1] || "post"; } catch { return "post"; } };
+  return (
+    <div className="text-2xs space-y-1 rounded bg-black/10 px-2 py-1.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span className="font-semibold">On X</span>
+        <span className="text-dim">since {x.since}:</span>
+        <span>{x.mentions} mentions{x.trend !== "unknown" ? `, ${x.trend}` : ""}</span>
+        {x.tone !== "unknown" && <span className={X_TONE[x.tone] || ""}>· {x.tone}</span>}
+        {x.promo_share !== "unknown" && (
+          <span className={x.promo_share === "high" ? "text-amberx" : "text-dim"}>· paid promo {x.promo_share}</span>
+        )}
+        {x.rug_warnings && <span className="badge badge-red !text-2xs">rug warnings</span>}
+      </div>
+      {x.notes && <div className="text-ink/80">{x.notes}</div>}
+      {(x.kol_accounts?.length > 0 || x.links?.length > 0) && (
+        <div className="flex flex-wrap gap-x-2 text-dim">
+          {x.kol_accounts?.length > 0 && <span>Big accounts: {x.kol_accounts.map((h: string) => `@${h}`).join(", ")}</span>}
+          {(x.links || []).map((u: string, i: number) => (
+            <a key={i} className="text-cyanx hover:underline" href={u} target="_blank" rel="noreferrer">@{host(u)}</a>
+          ))}
+        </div>
+      )}
+      <div className="text-dim">Unverified: bots and paid promotion are common. Only Grok saw this; the safety caps still apply.</div>
+    </div>
+  );
+}
+
 /* Grok's independent verdict (second AI, its own bull / bear / judge on the same evidence). */
 function GrokOpinion({ g, main }: { g: any; main?: string }) {
   const [open, setOpen] = useState(false);
@@ -141,6 +173,7 @@ function GrokOpinion({ g, main }: { g: any; main?: string }) {
         </span>
       </div>
       <p className="text-xs leading-relaxed">{g.reason}</p>
+      <XSocial x={g.evidence?.x_social} />
       {g.judge_raw_rating && g.judge_raw_rating !== g.rating && (
         <div className="text-2xs text-amberx">
           Grok said {RATING[g.judge_raw_rating]?.label || g.judge_raw_rating}; the safety rules lowered it.

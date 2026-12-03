@@ -207,19 +207,66 @@ def collect_grok(db, now: dt.datetime | None = None) -> list[TokenVerdict]:
             and m.evidence_json and m.token_id in toks and not is_mock(toks[m.token_id])]
 
 
+X_PROMPT = (
+    "Search X for posts from the last {days} days about the Solana meme coin ${symbol}, mint address {address}. "
+    "Match on the mint address or the exact ticker in a Solana / meme coin context; ignore other coins that share "
+    "the ticker. Then reply with ONE JSON object only, no other text:\n"
+    '{{"mentions": "none|few|some|many", "trend": "rising|flat|falling|unknown", '
+    '"tone": "bullish|mixed|bearish|unknown", "promo_share": "low|medium|high|unknown", '
+    '"rug_warnings": false, "kol_accounts": ["max 5 handles of large accounts posting it"], '
+    '"notes": "max 50 words: what people are saying, incl. any scam / rug / dev-dump claims"}}\n'
+    "promo_share = how much looks paid, shilled, bot-like or copy-pasted. Use none / unknown when you find "
+    "nothing; never guess.")
+X_ENUMS = {"mentions": ("none", "few", "some", "many"), "trend": ("rising", "flat", "falling", "unknown"),
+           "tone": ("bullish", "mixed", "bearish", "unknown"), "promo_share": ("low", "medium", "high", "unknown")}
+
+
+async def x_social(llm, symbol: str | None, address: str, now: dt.datetime | None = None) -> dict:
+    """Grok's read of X about one coin, for its own evidence. Never raises: a failed search
+    becomes {"status": "unavailable"} and the verdict goes ahead without it."""
+    now = now or dt.datetime.utcnow()
+    since = (now - dt.timedelta(days=config.GROK_X_DAYS)).date().isoformat()
+    try:
+        res = await llm.x_search(X_PROMPT.format(days=config.GROK_X_DAYS, symbol=symbol or "?", address=address),
+                                 config.GROK_JUDGE_MODEL, since, config.GROK_X_MAX_TURNS)
+        raw = llm_mod.extract_json(res["text"], want_key="mentions")
+    except llm_mod.LLMError as exc:
+        log.warning("Grok X search failed for %s: %s", address, exc)
+        return {"status": "unavailable", "source": "x search (grok)"}
+    out = {"status": "ok", "since": since, "source": "x search (grok); unverified, bots and paid promotion common"}
+    for k, allowed in X_ENUMS.items():
+        v = str(raw.get(k, "unknown")).lower()
+        out[k] = v if v in allowed else "unknown"
+    out["rug_warnings"] = raw.get("rug_warnings") is True
+    out["kol_accounts"] = [str(h).lstrip("@")[:40] for h in raw.get("kol_accounts") or []
+                           if isinstance(h, str)][:5]
+    out["notes"] = str(raw.get("notes") or "")[:400]
+    out["links"] = [u for u in res.get("citations") or [] if isinstance(u, str) and u.startswith("http")][:5]
+    out["posts_fetched"] = res.get("posts_fetched", 0)
+    return out
+
+
 async def run_grok_verdicts(session_factory, llm=None) -> dict:
     """Grok's own bull / bear / judge debate for up to GROK_VERDICT_PER_TICK coins
     (GROK_DAILY_MAX per 24h). Stored as source="grok" beside, never instead of, the main verdict."""
     with session_factory() as db:
         left = max(0, config.GROK_DAILY_MAX - grok_used_24h(db))
         todo = collect_grok(db)[:min(config.GROK_VERDICT_PER_TICK, left)]
-        jobs = [(m.token_id, m.evidence_json, m.evidence_hash, m.price_at, m.mcap_at, m.liquidity_at)
-                for m in todo]
+        toks = {t.id: t for t in db.execute(select(Token).where(
+            Token.id.in_([m.token_id for m in todo]))).scalars().all()} if todo else {}
+        jobs = [(m.token_id, m.evidence_json, m.evidence_hash, m.price_at, m.mcap_at, m.liquidity_at,
+                 toks[m.token_id].symbol, toks[m.token_id].address) for m in todo]
     res = {"due": len(todo), "done": 0, "errors": 0, "budget_left": left}
     if not jobs:
         return res
     llm = llm or llm_mod.grok_client()
-    for tid, ev, h, price, mcap, liq in jobs:
+    for tid, ev, h, price, mcap, liq, symbol, address in jobs:
+        if config.GROK_X_SEARCH:
+            # Grok's own extra evidence: the main verdict's evidence plus what X is saying now
+            ev = {**ev, "x_social": await x_social(llm, symbol, address)}
+            if ev["x_social"]["status"] == "ok":
+                res["x_searches"] = res.get("x_searches", 0) + 1
+                res["x_posts"] = res.get("x_posts", 0) + ev["x_social"]["posts_fetched"]
         try:
             out = await V.debate(ev, llm, config.GROK_QUICK_MODEL, config.GROK_JUDGE_MODEL)
         except llm_mod.LLMError as exc:
