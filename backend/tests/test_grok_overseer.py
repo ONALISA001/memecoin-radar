@@ -291,3 +291,39 @@ def test_supervisor_skips_postmortem_suggestions_without_a_setting(world, monkey
         res = SUP.review(db, world["user"], {}, backtest=False)
         db.rollback()
     assert "created" in res
+
+
+def test_fit_briefing_keeps_rules_and_stays_valid_json():
+    """Many Lab accounts used to push allowed_settings past a hard cut, so Grok saw no rules."""
+    import json
+    from app.paper import grok_overseer as GO
+    labs = [{"account_id": i, "name": f"Lab {i}", "main": False, "protected": False,
+             "stats": {"trades": i}, "settings_changed_from_default": {f"k{j}": j for j in range(40)}}
+            for i in range(80)]
+    brief = {"now_utc": "2026-12-03T08:00",
+             "allowed_settings": {k: list(v) for k, v in GO.BOUNDS.items()},
+             "safety_settings_need_owner": sorted(GO.SAFETY),
+             "main_account": {"account_id": 999, "main": True, "stats": {"trades": 69}},
+             "lab_accounts": labs,
+             "pending_proposals": [{"proposal_id": 1, "evidence": {"x": "y" * 2000}}],
+             "your_recent_decisions": [{"title": "t"}] * 8}
+    assert len(json.dumps(brief)) > 40000
+    for limit in (40000, 12000, 4000):
+        out = GO.fit_briefing(brief, limit)
+        assert len(out) <= limit
+        b = json.loads(out)
+        assert b["allowed_settings"] == brief["allowed_settings"]
+        assert b["safety_settings_need_owner"] == brief["safety_settings_need_owner"]
+        assert b["main_account"]["account_id"] == 999
+        assert b["pending_proposals"][0]["proposal_id"] == 1
+        if b["lab_accounts"]:              # the busiest accounts are the ones kept
+            assert max(a["stats"]["trades"] for a in b["lab_accounts"]) == 79
+    small = {"allowed_settings": {}, "lab_accounts": []}
+    assert json.loads(GO.fit_briefing(small)) == small
+
+
+def test_briefing_puts_rules_first():
+    from app.paper import grok_overseer as GO
+    import inspect
+    src = inspect.getsource(GO.briefing)
+    assert src.index('"allowed_settings"') < src.index('"lab_accounts"')
