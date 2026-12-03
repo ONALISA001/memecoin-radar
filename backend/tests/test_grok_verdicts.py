@@ -96,6 +96,7 @@ def test_grok_judges_the_main_verdicts_evidence_once(coin, monkeypatch):
     monkeypatch.setattr(config, "GROK_JUDGE_MODEL", "gj")
     monkeypatch.setattr(config, "GROK_VERDICT_PER_TICK", 1)
     monkeypatch.setattr(config, "GROK_DAILY_MAX", 10_000)
+    monkeypatch.setattr(config, "GROK_X_SEARCH", False)
     calls = []
 
     async def fake_debate(ev, llm, quick, judge, track_record=None):
@@ -181,3 +182,112 @@ def test_scorecard_keeps_grok_out_of_main_totals(coin):
     assert sc["by_source"]["grok"]["scored"] == 1 and sc["by_source"]["grok"]["wrong"] == 1
     assert sc["by_source"]["llm"]["right"] >= 1
     assert sc["overall"]["scored"] == sum(sc["by_source"][s]["scored"] for s in ("llm", "rules", "gate"))
+
+
+# ---------------------------------------------------------------- X search
+X_REPLY = {"mentions": "some", "trend": "rising", "tone": "BULLISH", "promo_share": "high",
+           "rug_warnings": True, "kol_accounts": ["@bigcaller", 7], "notes": "Raid posts; a few say dev sold."}
+
+
+def test_x_search_request_and_parsing(monkeypatch):
+    monkeypatch.setattr(config, "GROK_API_KEY", "xai-secret")
+    monkeypatch.setattr(config, "GROK_BASE_URL", "https://api.x.ai/v1")
+    seen = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen["url"], seen["body"] = str(req.url), json.loads(req.content)
+        return httpx.Response(200, json={
+            "output": [{"type": "custom_tool_call", "call_id": "xs_1", "name": "x_keyword_search"},
+                       {"type": "message", "content": [{"type": "output_text", "text": json.dumps(X_REPLY),
+                        "annotations": [{"type": "url_citation", "url": "https://x.com/a/status/1"}]}]}],
+            "citations": ["https://x.com/a/status/1", "https://x.com/b/status/2"],
+            "usage": {"input_tokens": 900, "output_tokens": 80,
+                      "server_side_tool_usage_details": {"x_search_calls": 2, "x_posts_fetched": 31}}})
+    res = asyncio.run(L.grok_client(httpx.MockTransport(handler)).x_search("q", "grok-x", "2026-12-01", 2))
+    assert seen["url"] == "https://api.x.ai/v1/responses"
+    assert seen["body"]["tools"] == [{"type": "x_search", "from_date": "2026-12-01"}]
+    assert seen["body"]["max_turns"] == 2 and seen["body"]["model"] == "grok-x"
+    assert res["citations"] == ["https://x.com/a/status/1", "https://x.com/b/status/2"]
+    assert res["posts_fetched"] == 31 and json.loads(res["text"])["mentions"] == "some"
+
+
+class FakeX:
+    def __init__(self, text=None, fail=False):
+        self.text, self.fail, self.prompts = text, fail, []
+
+    async def x_search(self, prompt, model, from_date, max_turns=2):
+        self.prompts.append((prompt, from_date, max_turns))
+        if self.fail:
+            raise L.LLMError("HTTPStatusError: 429")
+        return {"text": self.text, "citations": ["https://x.com/a/status/1", "javascript:alert(1)"],
+                "posts_fetched": 12}
+
+
+def test_x_social_is_normalised(monkeypatch):
+    monkeypatch.setattr(config, "GROK_X_DAYS", 2)
+    fx = FakeX("Searching...\n" + json.dumps({**X_REPLY, "trend": "to the moon"}))
+    out = asyncio.run(AV.x_social(fx, "PEPE", "Mint111", now=dt.datetime(2026, 12, 3, 15)))
+    assert out["status"] == "ok" and out["since"] == "2026-12-01"
+    assert (out["mentions"], out["trend"], out["tone"], out["promo_share"]) == ("some", "unknown", "bullish", "high")
+    assert out["rug_warnings"] is True and out["kol_accounts"] == ["bigcaller"]
+    assert out["links"] == ["https://x.com/a/status/1"] and out["posts_fetched"] == 12
+    assert "Mint111" in fx.prompts[0][0] and "$PEPE" in fx.prompts[0][0]
+
+
+def test_x_social_failure_never_blocks_the_verdict():
+    assert asyncio.run(AV.x_social(FakeX(fail=True), "X", "Mint"))["status"] == "unavailable"
+    assert asyncio.run(AV.x_social(FakeX("no json here"), "X", "Mint"))["status"] == "unavailable"
+
+
+def test_grok_verdict_includes_x_findings(coin, monkeypatch):
+    tid, add = coin
+    add("WATCH", "rules", 5, ev_hash="evX")
+    for k, v in (("GROK_QUICK_MODEL", "gq"), ("GROK_JUDGE_MODEL", "gj"), ("GROK_VERDICT_PER_TICK", 1),
+                 ("GROK_DAILY_MAX", 10_000), ("GROK_X_SEARCH", True)):
+        monkeypatch.setattr(config, k, v)
+    seen = []
+
+    async def fake_debate(ev, llm, quick, judge, track_record=None):
+        seen.append(ev)
+        return {"rating": "NEUTRAL", "confidence": "low", "source": "llm", "reason": "promo heavy",
+                "positives": [], "risks": [], "bull": "b", "bear": "r", "llm_rating": "NEUTRAL"}
+    monkeypatch.setattr(AV.V, "debate", fake_debate)
+    res = asyncio.run(AV.run_grok_verdicts(SessionLocal, llm=FakeX(json.dumps(X_REPLY))))
+    assert res["done"] == 1 and res["x_searches"] == 1 and res["x_posts"] == 12
+    assert seen[0]["x_social"]["promo_share"] == "high" and seen[0]["market"] == {"liquidity_usd": 50000}
+    with SessionLocal() as db:
+        g = db.query(TokenVerdict).filter_by(token_id=tid, source="grok").one()
+        assert g.evidence_json["x_social"]["rug_warnings"] is True
+        main = db.query(TokenVerdict).filter_by(token_id=tid, source="rules").one()
+        assert "x_social" not in main.evidence_json          # only Grok saw X
+
+
+def test_x_search_daily_limits(coin, monkeypatch):
+    """Past the daily search or post limit, Grok's verdicts go ahead without searching X."""
+    tid, add = coin
+    for k, v in (("GROK_QUICK_MODEL", "gq"), ("GROK_JUDGE_MODEL", "gj"), ("GROK_VERDICT_PER_TICK", 1),
+                 ("GROK_DAILY_MAX", 10_000), ("GROK_X_SEARCH", True)):
+        monkeypatch.setattr(config, k, v)
+
+    async def fake_debate(ev, llm, quick, judge, track_record=None):
+        return {"rating": "NEUTRAL", "confidence": "low", "source": "llm", "reason": "r",
+                "positives": [], "risks": [], "bull": "b", "bear": "r", "llm_rating": "NEUTRAL"}
+    monkeypatch.setattr(AV.V, "debate", fake_debate)
+    with SessionLocal() as db:
+        searches, posts = AV.x_used_24h(db)
+    # one search left under the cap: the first coin searches X, the second doesn't
+    monkeypatch.setattr(config, "GROK_X_DAILY_MAX", searches + 1)
+    monkeypatch.setattr(config, "GROK_X_DAILY_POSTS", 10 ** 9)
+    fx = FakeX(json.dumps(X_REPLY))
+    add("WATCH", "rules", 5, ev_hash="lim1")
+    r1 = asyncio.run(AV.run_grok_verdicts(SessionLocal, llm=fx))
+    add("WATCH", "rules", 1, ev_hash="lim2")
+    r2 = asyncio.run(AV.run_grok_verdicts(SessionLocal, llm=fx))
+    assert r1["x_searches"] == 1 and r2.get("x_skipped") == 1 and len(fx.prompts) == 1
+    assert r2["x_used_24h"]["searches"] == searches + 1
+    with SessionLocal() as db:
+        rows = db.query(TokenVerdict).filter_by(token_id=tid, source="grok").order_by(TokenVerdict.id).all()
+        assert rows[0].evidence_json["x_social"]["status"] == "ok"
+        assert rows[1].evidence_json["x_social"]["status"] == "skipped"
+        assert "search limit" in rows[1].evidence_json["x_social"]["reason"]
+        assert AV.x_limit_reached(0, config.GROK_X_DAILY_POSTS) is not None   # post limit too

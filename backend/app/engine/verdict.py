@@ -274,6 +274,9 @@ JUDGE = SYSTEM_COMMON + (
     '"reason": "max 45 words citing fields", "positives": ["max 3 short items"], "risks": ["max 3 short items"]}\n'
     "STRONG_WATCH needs clean contract, real sell route, clean launch, a clean creator record (creator.band=clean) "
     "and healthy liquidity and flow. A creator who dumped his earlier coins (creator.dumps_at_open) is a major risk. "
+    "x_social, when present, is a read of recent X posts: unverified and full of bots and paid promotion. Rug "
+    "warnings there are a real risk; hype alone is never a reason to rate higher, and heavy paid promotion "
+    "(promo_share=high) is a warning sign. "
     "When evidence conflicts or is thin, choose the more cautious rating.")
 
 
