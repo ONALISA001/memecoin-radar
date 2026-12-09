@@ -693,6 +693,57 @@ def _score_all(db, now_b: int, live: dict | None = None) -> dict:
 
 
 # --------------------------------------------------------------------------
+TRACKED_WINDOW_S = 900      # scored this recently = tracked now (same window as the data API)
+NEW_TOKEN_WINDOW_S = 3600   # first seen this recently = may not be scored yet, check anyway
+
+
+def _check_complete(last) -> bool:
+    """A check that has every field the risk engine and paper filters read."""
+    return bool(last.ok and last.holders_count is not None
+                and last.top10_wallet_pct is not None
+                # checks made before the extension / exit analysts existed
+                and (not last.token_2022 or last.token_extensions is not None)
+                and (last.exit_sol_in is not None or not jup_mod.enabled()))
+
+
+def helius_check_queue(db, now) -> list[tuple[float, int, str]]:
+    """Coins due an on-chain check, most urgent first: (sort key, token_id, address).
+
+    Only coins tracked right now (scored in the last TRACKED_WINDOW_S) or first seen in the
+    last hour. The table holds every coin ever seen (tens of thousands); queueing all of them,
+    with ties broken by token id, checked the OLDEST coins first and left the coins the paper
+    trader actually sees unverified, so the "verified contract" filter rejected almost every buy.
+
+    Order: never checked (newest coin first), then the stalest due re-check. Failed or
+    incomplete checks retry hourly, complete ones every HELIUS_RECHECK_HOURS."""
+    from ..models import TokenRiskCheck
+    import datetime as _dt
+    newest = db.execute(select(func.max(TrendScore.ts))).scalar() or 0
+    tracked = select(TrendScore.token_id).where(TrendScore.ts >= newest - TRACKED_WINDOW_S)
+    fresh_since = now - _dt.timedelta(seconds=NEW_TOKEN_WINDOW_S)
+    toks = db.execute(select(Token.id, Token.address).where(
+        Token.chain == "solana", ~Token.address.startswith("Mock"),
+        Token.id.in_(tracked) | (Token.first_seen_at >= fresh_since))).all()
+    if not toks:
+        return []
+    ids = [tid for tid, _ in toks]
+    latest = (select(TokenRiskCheck.token_id, func.max(TokenRiskCheck.id).label("mid"))
+              .where(TokenRiskCheck.token_id.in_(ids)).group_by(TokenRiskCheck.token_id).subquery())
+    last_by = {c.token_id: c for c in db.execute(
+        select(TokenRiskCheck).join(latest, TokenRiskCheck.id == latest.c.mid)).scalars()}
+    todo = []
+    for tid, addr in toks:
+        last = last_by.get(tid)
+        if last is None:
+            todo.append((-1e9 - tid, tid, addr))     # never checked: newest coin first
+            continue
+        age_h = (now - last.checked_at.replace(tzinfo=None)).total_seconds() / 3600
+        if age_h >= (HELIUS_RECHECK_HOURS if _check_complete(last) else 1.0):
+            todo.append((-age_h, tid, addr))
+    todo.sort()
+    return todo
+
+
 async def onchain_checks() -> dict:
     """Quota-guarded REAL on-chain risk checks via Helius (no-op without a key).
     Checks never-checked tokens first, then the stalest; max N per tick."""
@@ -706,27 +757,7 @@ async def onchain_checks() -> dict:
         return {"helius": "disabled"}
     now = _dt.datetime.utcnow()
     with SessionLocal() as db:
-        toks = db.execute(select(Token).where(Token.chain == "solana")).scalars().all()
-        todo = []
-        for t in toks:
-            if t.address.startswith("Mock"):
-                continue
-            last = db.execute(select(TokenRiskCheck).where(TokenRiskCheck.token_id == t.id)
-                              .order_by(TokenRiskCheck.checked_at.desc()).limit(1)).scalar_one_or_none()
-            if last is None:            # never checked => always first (fresh launches)
-                todo.append((-1e9, t.id, t.address)); continue
-            age_h = (now - last.checked_at.replace(tzinfo=None)).total_seconds() / 3600
-            # failed checks, and old checks that predate real holder counts or real-wallet
-            # concentration, retry hourly
-            complete = (last.ok and last.holders_count is not None
-                        and last.top10_wallet_pct is not None
-                        # checks made before the extension / exit analysts existed
-                        and (not last.token_2022 or last.token_extensions is not None)
-                        and (last.exit_sol_in is not None or not jup_mod.enabled()))
-            wait = HELIUS_RECHECK_HOURS if complete else 1.0
-            if age_h >= wait:
-                todo.append((-age_h, t.id, t.address))
-        todo.sort()
+        todo = helius_check_queue(db, now)
         batch = todo[:HELIUS_MAX_CHECKS_PER_TICK]
     prov = helius_mod.HeliusProvider()
     jup = jup_mod.JupiterProvider() if jup_mod.enabled() else None
