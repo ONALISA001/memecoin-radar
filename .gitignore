@@ -11,3 +11,6 @@ radar.db-*
 # build artefacts / bundles
 *.zip
 tsconfig.tsbuildinfo
+
+# liquidation-hunter paper-test logs
+backend/data/liqhunter/
