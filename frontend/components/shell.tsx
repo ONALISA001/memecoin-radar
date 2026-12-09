@@ -8,7 +8,7 @@ import { timeAgo } from "@/lib/format";
 import {
   Gavel,
   Bell, BellRing, GitCompareArrows, History, Layers, LayoutDashboard, Menu, Radar, Radio, Search,
-  SlidersHorizontal, Sparkles, Star, Wallet, X, PauseCircle, Lock, LockOpen, Zap,
+  Landmark, SlidersHorizontal, Sparkles, Star, Wallet, X, PauseCircle, Lock, LockOpen, Zap,
 } from "lucide-react";
 
 type NavItem = { href: string; label: string; icon: React.ComponentType<{ size?: number; className?: string }> };
@@ -18,6 +18,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     { href: "/launches", label: "Launch radar", icon: Zap },
     { href: "/new", label: "New coins", icon: Sparkles },
     { href: "/screener", label: "Screener", icon: SlidersHorizontal },
+    { href: "/prelisting", label: "Pre-listing", icon: Landmark },
     { href: "/narratives", label: "Narratives", icon: Layers },
   ] },
   { title: "Analyze", items: [
