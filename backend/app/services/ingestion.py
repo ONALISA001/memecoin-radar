@@ -714,28 +714,29 @@ def helius_check_queue(db, now) -> list[tuple[float, int, str]]:
     with ties broken by token id, checked the OLDEST coins first and left the coins the paper
     trader actually sees unverified, so the "verified contract" filter rejected almost every buy.
 
-    Order: never checked (newest coin first), then the stalest due re-check. Failed or
+    Order: never-checked fresh launches (they decide launch alerts), other never-checked
+    coins newest first, then the stalest due re-check. Failed or
     incomplete checks retry hourly, complete ones every HELIUS_RECHECK_HOURS."""
     from ..models import TokenRiskCheck
     import datetime as _dt
     newest = db.execute(select(func.max(TrendScore.ts))).scalar() or 0
     tracked = select(TrendScore.token_id).where(TrendScore.ts >= newest - TRACKED_WINDOW_S)
     fresh_since = now - _dt.timedelta(seconds=NEW_TOKEN_WINDOW_S)
-    toks = db.execute(select(Token.id, Token.address).where(
+    toks = db.execute(select(Token.id, Token.address, Token.discovery_source).where(
         Token.chain == "solana", ~Token.address.startswith("Mock"),
         Token.id.in_(tracked) | (Token.first_seen_at >= fresh_since))).all()
     if not toks:
         return []
-    ids = [tid for tid, _ in toks]
+    ids = [tid for tid, _, _ in toks]
     latest = (select(TokenRiskCheck.token_id, func.max(TokenRiskCheck.id).label("mid"))
               .where(TokenRiskCheck.token_id.in_(ids)).group_by(TokenRiskCheck.token_id).subquery())
     last_by = {c.token_id: c for c in db.execute(
         select(TokenRiskCheck).join(latest, TokenRiskCheck.id == latest.c.mid)).scalars()}
     todo = []
-    for tid, addr in toks:
+    for tid, addr, source in toks:
         last = last_by.get(tid)
-        if last is None:
-            todo.append((-1e9 - tid, tid, addr))     # never checked: newest coin first
+        if last is None:          # never checked: fresh launches, then newest coin first
+            todo.append(((-2e9 if source == "new_pool" else -1e9) - tid, tid, addr))
             continue
         age_h = (now - last.checked_at.replace(tzinfo=None)).total_seconds() / 3600
         if age_h >= (HELIUS_RECHECK_HOURS if _check_complete(last) else 1.0):
