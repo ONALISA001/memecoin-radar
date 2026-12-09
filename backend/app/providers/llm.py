@@ -32,6 +32,15 @@ def grok_enabled() -> bool:
     return bool(config.GROK_API_KEY and config.GROK_QUICK_MODEL and config.GROK_JUDGE_MODEL)
 
 
+def _describe(exc: Exception, timeout: float) -> str:
+    """'Type: message'. httpx timeouts carry no message, which left the panel showing a bare
+    'ReadTimeout:'; say what happened instead."""
+    detail = str(exc).strip()
+    if not detail and isinstance(exc, httpx.TimeoutException):
+        detail = f"no reply from the AI service within {timeout:.0f}s"
+    return f"{type(exc).__name__}: {detail or 'no details'}"
+
+
 def _scrub(msg: str, key: str | None = None) -> str:
     k = key if key is not None else config.LLM_API_KEY
     return msg.replace(k, "***") if k else msg
@@ -85,7 +94,7 @@ class LLMClient:
                 # separately; only `content` is the answer
                 return strip_reasoning(((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
         except Exception as exc:
-            raise LLMError(_scrub(f"{type(exc).__name__}: {exc}", self.api_key)[:200]) from None
+            raise LLMError(_scrub(_describe(exc, self.timeout), self.api_key)[:200]) from None
 
     async def x_search(self, prompt: str, model: str, from_date: str, max_turns: int = 2,
                        timeout: float = 90.0) -> dict:
@@ -102,7 +111,7 @@ class LLMClient:
                 r.raise_for_status()
                 body = r.json()
         except Exception as exc:
-            raise LLMError(_scrub(f"{type(exc).__name__}: {exc}", self.api_key)[:200]) from None
+            raise LLMError(_scrub(_describe(exc, timeout), self.api_key)[:200]) from None
         texts, urls = [], []
         for item in body.get("output") or []:
             if item.get("type") != "message":
@@ -121,9 +130,9 @@ class LLMClient:
                 "posts_fetched": int(tools.get("x_posts_fetched") or 0)}
 
 
-def grok_client(transport: httpx.AsyncBaseTransport | None = None) -> LLMClient:
+def grok_client(transport: httpx.AsyncBaseTransport | None = None, timeout: float = 45.0) -> LLMClient:
     """Client for xAI's OpenAI-compatible API (the key stays server-side)."""
-    return LLMClient(transport=transport, provider="openai", api_key=config.GROK_API_KEY,
+    return LLMClient(transport=transport, timeout=timeout, provider="openai", api_key=config.GROK_API_KEY,
                      base_url=config.GROK_BASE_URL, extra_body={})
 
 

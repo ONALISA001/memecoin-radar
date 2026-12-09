@@ -327,3 +327,40 @@ def test_briefing_puts_rules_first():
     import inspect
     src = inspect.getsource(GO.briefing)
     assert src.index('"allowed_settings"') < src.index('"lab_accounts"')
+
+
+
+def test_timeout_is_explained():
+    import httpx
+    from app.providers import llm as llm_mod
+
+    def hang(request):
+        raise httpx.ReadTimeout("", request=request)
+
+    client = llm_mod.grok_client(transport=httpx.MockTransport(hang), timeout=180)
+    with pytest.raises(llm_mod.LLMError) as e:
+        asyncio.run(client.complete("s", "u", "m"))
+    assert str(e.value) == "ReadTimeout: no reply from the AI service within 180s"
+
+
+def test_failed_scheduled_review_uses_long_timeout_and_retries_soon(world, mode, monkeypatch):
+    from app.providers import llm as llm_mod
+    mode("limited")
+    built = {}
+
+    class Slow:
+        async def complete(self, *a, **k):
+            raise llm_mod.LLMError("ReadTimeout: no reply from the AI service within 180s")
+
+    monkeypatch.setattr(llm_mod, "grok_client", lambda **k: built.update(k) or Slow())
+    with SessionLocal() as db:
+        GO._save_state(db, last_review_ts=0)
+        db.commit()
+    GO._LAST.clear()
+    out = asyncio.run(GO.run_scheduled(SessionLocal, {}, 6))
+    assert built["timeout"] == config.GROK_OVERSEER_TIMEOUT_S
+    assert "ReadTimeout" in out["error"]
+    with SessionLocal() as db:
+        assert "within 180s" in GO.get_state(db)["last_error"]
+    wait_s = GO._LAST[world["user"]] + 6 * 3600 - int(time.time())
+    assert abs(wait_s - config.GROK_OVERSEER_RETRY_MIN * 60) < 5

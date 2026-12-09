@@ -282,6 +282,11 @@ GROK_OVERSEER_INTERVAL_H = float(os.getenv("GROK_OVERSEER_INTERVAL_H", "6"))
 GROK_OVERSEER_MAX_AUTO = int(os.getenv("GROK_OVERSEER_MAX_AUTO", "2"))          # alone, per review
 GROK_OVERSEER_MAX_AUTO_DAY = int(os.getenv("GROK_OVERSEER_MAX_AUTO_DAY", "6"))  # alone, per 24h
 GROK_OVERSEER_TELEGRAM = os.getenv("GROK_OVERSEER_TELEGRAM", "1") == "1"
+# A review sends a large briefing and waits for a long answer, which takes far longer than a
+# verdict call: give it its own read timeout. After a failed review, try again this much later
+# instead of waiting the full interval.
+GROK_OVERSEER_TIMEOUT_S = float(os.getenv("GROK_OVERSEER_TIMEOUT_S", "180"))
+GROK_OVERSEER_RETRY_MIN = float(os.getenv("GROK_OVERSEER_RETRY_MIN", "30"))
 VERDICT_ENABLED = os.getenv("VERDICT_ENABLED", "1") == "1"
 VERDICT_LLM_PER_TICK = int(os.getenv("VERDICT_LLM_PER_TICK", "1"))       # 3 LLM calls each
 VERDICT_RULES_PER_TICK = int(os.getenv("VERDICT_RULES_PER_TICK", "10"))   # free (no LLM)
