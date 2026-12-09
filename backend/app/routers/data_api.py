@@ -593,6 +593,25 @@ def signals_priority(window: str = Query("4h", pattern="^(1h|2h|4h|6h|12h|24h)$"
     return out
 
 
+@router.get("/screener/prelisting")
+def screener_prelisting(limit: int = Query(30, ge=1, le=50),
+                        min_score: float = Query(0, ge=0, le=100), db: Session = Depends(get_db)):
+    """Pre-listing screen: coins whose profile resembles memecoins that later reached big
+    exchanges (age, size, liquidity, holder spread), after safety gates. Research only."""
+    from ..services import prelisting as PL
+    from ..services.contract_facts import latest_contract_facts
+    rows = latest_score_rows(db)
+    tokens = [t for _, t in rows]
+    by_id = latest_contract_facts(db, tokens)
+    out = PL.prelisting_screen([card(t, sc) for sc, t in rows],
+                               {t.address: by_id.get(t.id) for t in tokens},
+                               _latest_ratings(db, tokens), limit, min_score)
+    out.update({"note": ("Coins whose size, age, liquidity and holder spread look like memecoins that "
+                         "later got big-exchange listings. Exchange listings elsewhere are not tracked. "
+                         "A research shortlist, not a prediction or a buy signal.")})
+    return out
+
+
 @router.get("/market/distribution")
 def market_distribution(window: str = Query("4h", pattern="^(1h|2h|4h|6h|12h|24h)$"),
                         momentum: Optional[str] = None, whale: Optional[str] = None,
