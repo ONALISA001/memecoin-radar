@@ -456,7 +456,7 @@ def run_now(session_factory, user_id: int, market: dict, llm=None) -> bool:
     from ..providers import llm as llm_mod
     if user_id in _RUNNING:
         return False
-    client = llm or llm_mod.grok_client()
+    client = llm or llm_mod.grok_client(timeout=config.GROK_OVERSEER_TIMEOUT_S)
 
     async def go():
         try:
@@ -465,7 +465,8 @@ def run_now(session_factory, user_id: int, market: dict, llm=None) -> bool:
                 await asyncio.to_thread(_notify, res)
         except Exception as exc:  # noqa: BLE001  recorded for the panel, never raised into the loop
             log.warning("Grok overseer run failed for user %s: %s", user_id, exc)
-            await asyncio.to_thread(_record_error, session_factory, f"{type(exc).__name__}: {exc}")
+            msg = str(exc) if isinstance(exc, llm_mod.LLMError) else f"{type(exc).__name__}: {exc}"
+            await asyncio.to_thread(_record_error, session_factory, msg)
     task = asyncio.get_running_loop().create_task(go())
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
@@ -485,7 +486,7 @@ async def run_scheduled(session_factory, market: dict, interval_h: float, llm=No
             DemoAccount.strategy_key.isnot(None), DemoAccount.active == True).distinct()).all()  # noqa: E712
                  if db.get(User, u) is not None]
     out = {"reviewed": 0}
-    llm = llm or llm_mod.grok_client()
+    llm = llm or llm_mod.grok_client(timeout=config.GROK_OVERSEER_TIMEOUT_S)
     for uid in users:
         if now - max(_LAST.get(uid, 0), last) < interval_h * 3600:
             continue
@@ -495,6 +496,8 @@ async def run_scheduled(session_factory, market: dict, interval_h: float, llm=No
         except llm_mod.LLMError as exc:
             log.warning("Grok overseer failed for user %s: %s", uid, exc)
             out["error"] = str(exc)[:160]
+            # retry after GROK_OVERSEER_RETRY_MIN, not a whole interval later
+            _LAST[uid] = now - int(interval_h * 3600) + int(config.GROK_OVERSEER_RETRY_MIN * 60)
             await asyncio.to_thread(_record_error, session_factory, str(exc))
             continue
         if res.get("status"):          # busy (a "Run now" review is in progress) or off
