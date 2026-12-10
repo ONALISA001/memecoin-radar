@@ -16,6 +16,7 @@ from ..security import get_current_user, rate_limit, require_owner, require_user
 from ..services.ingestion import latest_market_map
 from ..paper import engine as PE
 from ..paper import config as PC
+from ..paper import signal_view as SV
 from ..paper import backtest as BT
 
 router = APIRouter(dependencies=[Depends(rate_limit), Depends(get_current_user)])
@@ -219,14 +220,36 @@ def paper_signals(status: str = Query("all", pattern="^(all|approved|rejected)$"
     if status != "all":
         q = q.where(PaperSignal.status == status)
     rows = db.execute(q.order_by(PaperSignal.ts.desc()).limit(limit)).scalars().all()
-    syms = _sym_map(db, rows)
-    return {"items": [{"id": s.id, "ts": s.ts, "token_id": s.token_id,
-                       "symbol": syms.get(s.token_id), "kind": s.kind, "action": s.action,
-                       "confidence": s.confidence, "importance": s.importance,
-                       "price": s.price, "status": s.status,
-                       "reject_reason": s.reject_reason,
-                       "risk_checks": (s.risk_decision_json or {}).get("checks", []),
-                       "priority": s.importance_score} for s in rows]}
+    toks = _token_map(db, rows)
+    items = []
+    for s in rows:
+        tok = toks.get(s.token_id)
+        view = SV.classify(s.status, s.reject_reason, s.risk_decision_json)
+        items.append({"id": s.id, "ts": s.ts, "token_id": s.token_id,
+                      "symbol": (tok.symbol or tok.address[:8]) if tok else None,
+                      "address": tok.address if tok else None,
+                      "kind": s.kind, "action": s.action,
+                      "confidence": s.confidence, "importance": s.importance,
+                      "price": s.price, "status": s.status,
+                      "reject_reason": s.reject_reason,
+                      "risk_checks": (s.risk_decision_json or {}).get("checks", []),
+                      "priority": s.importance_score, **view})
+    return {"items": items, "capacity": _capacity(db, acct)}
+
+
+def _token_map(db: Session, rows) -> dict:
+    ids = {r.token_id for r in rows if r.token_id}
+    return {t.id: t for t in db.execute(select(Token).where(Token.id.in_(ids))).scalars().all()} if ids else {}
+
+
+def _capacity(db: Session, acct: DemoAccount) -> dict:
+    """Account-level limits that block every new buy right now (shown once on the dashboard)."""
+    st = PE.settings_for(acct)
+    open_n = db.execute(select(func.count(PaperPosition.id)).where(
+        PaperPosition.account_id == acct.id, PaperPosition.status == "open")).scalar() or 0
+    cap = int(st.get("max_open_positions") or 0)
+    return {"open_positions": open_n, "max_open_positions": cap,
+            "full": bool(cap) and open_n >= cap}
 
 
 @router.get("/paper/signals/stats")
@@ -235,15 +258,25 @@ def paper_signal_stats(db: Session = Depends(get_db), user: User = Depends(get_c
     acct = _acct(db, user)
     rows = db.execute(select(PaperSignal).where(PaperSignal.account_id == acct.id)).scalars().all()
     by_reason: dict[str, int] = {}
-    approved = rejected = 0
+    approved = rejected = capacity = near = 0
     for s in rows:
         if s.status == "approved":
             approved += 1
         else:
             rejected += 1
-            by_reason[s.reject_reason or "unspecified"] = by_reason.get(s.reject_reason or "unspecified", 0) + 1
+            view = SV.classify(s.status, s.reject_reason, s.risk_decision_json)
+            capacity += view["block"] == "capacity"
+            near += view["near_miss"]
+            # filed under the coin's own failure when it had one, else the account limit
+            fails = view["failed"]
+            main = next((f for f in fails if not f["capacity"]), fails[0] if fails else None)
+            label = main["label"] if main else "unspecified"
+            by_reason[label] = by_reason.get(label, 0) + 1
     return {"total_signals": len(rows), "executed": approved, "rejected": rejected,
             "rejection_rate_pct": round(100 * rejected / len(rows), 1) if rows else None,
+            "blocked_by_capacity": capacity,
+            "blocked_by_capacity_pct": round(100 * capacity / len(rows), 1) if rows else None,
+            "near_misses": near,
             "top_rejection_reasons": sorted(by_reason.items(), key=lambda kv: -kv[1])[:10]}
 
 
@@ -258,9 +291,28 @@ def paper_timeline(kinds: str | None = None, limit: int = Query(120, le=300),
         q = q.where(PaperTradeEvent.kind.in_(ks))
     rows = db.execute(q.order_by(PaperTradeEvent.ts.desc(), PaperTradeEvent.id.desc())
                       .limit(limit)).scalars().all()
-    return {"items": [{"id": e.id, "ts": e.ts, "kind": e.kind, "title": e.title,
-                       "detail": e.detail, "position_id": e.position_id,
-                       "signal_id": e.signal_id} for e in rows],
+    sig_ids = {e.signal_id for e in rows if e.signal_id}
+    sigs = {s.id: s for s in db.execute(select(PaperSignal).where(PaperSignal.id.in_(sig_ids)))
+            .scalars().all()} if sig_ids else {}
+    toks = _token_map(db, list(sigs.values()))
+    items = []
+    for e in rows:
+        sig = sigs.get(e.signal_id)
+        tok = toks.get(sig.token_id) if sig else None
+        it = {"id": e.id, "ts": e.ts, "kind": e.kind, "title": e.title,
+              "detail": e.detail, "position_id": e.position_id, "signal_id": e.signal_id,
+              "symbol": (tok.symbol or tok.address[:8]) if tok else None,
+              "address": tok.address if tok else None,
+              "signal_kind": sig.kind if sig else None}
+        if e.kind == "RISK" and sig is not None:
+            it.update(SV.classify("rejected", sig.reject_reason,
+                                  sig.risk_decision_json or e.data_json))
+        items.append(it)
+    since = int(time.time()) - 86400
+    counts = dict(db.execute(select(PaperTradeEvent.kind, func.count(PaperTradeEvent.id))
+                             .where(PaperTradeEvent.account_id == acct.id, PaperTradeEvent.ts >= since)
+                             .group_by(PaperTradeEvent.kind)).all())
+    return {"items": items, "counts_24h": counts,
             "kinds": ["SIGNAL", "RISK", "BUY", "SELL", "POSITION", "PROFIT", "LOSS", "SYSTEM"]}
 
 
