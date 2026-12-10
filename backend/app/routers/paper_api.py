@@ -254,7 +254,9 @@ def _capacity(db: Session, acct: DemoAccount) -> dict:
 
 @router.get("/paper/signals/stats")
 def paper_signal_stats(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """§25: rejection analytics — total/executed/rejected, reasons."""
+    """§25: rejection analytics — total/executed/rejected, reasons.
+    Rejected signals older than PAPER_REJECTED_RETENTION_DAYS are pruned, so rejections
+    cover that window; executed counts are complete."""
     acct = _acct(db, user)
     rows = db.execute(select(PaperSignal).where(PaperSignal.account_id == acct.id)).scalars().all()
     by_reason: dict[str, int] = {}
