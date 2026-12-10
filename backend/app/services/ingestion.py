@@ -331,6 +331,8 @@ def prune_old(db, now: int):
         db.execute(delete(model).where(model.ts < horizon))
     db.execute(delete(SocialPost).where(SocialPost.ts < now - 30 * 3600))
     slim_old_scores(db, now)
+    from .retention import run_retention
+    run_retention(db, now)
 
 
 _SLIM_WATERMARK: dict[str, int] = {}
