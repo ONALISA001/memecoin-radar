@@ -618,7 +618,7 @@ class PaperTradeEvent(Base):
     id = Column(Integer, primary_key=True)
     account_id = Column(Integer, ForeignKey("demo_accounts.id"), index=True)
     position_id = Column(Integer, ForeignKey("paper_positions.id"), index=True)
-    signal_id = Column(Integer, ForeignKey("paper_signals.id"))
+    signal_id = Column(Integer, ForeignKey("paper_signals.id"), index=True)  # retention look-ups
     ts = Column(Integer, index=True)
     kind = Column(String(12), index=True)    # SIGNAL RISK BUY SELL POSITION PROFIT LOSS SYSTEM
     title = Column(String(200))
