@@ -652,10 +652,12 @@ def _risk_and_maybe_execute(db, acct, settings, sig: PaperSignal, ev: SignalEven
         reason = decision["rejects"][0] if decision["rejects"] else "rejected"
         sig.status, sig.reject_reason, sig.risk_decision_json = "rejected", reason, decision
         stats["rejected"] += 1
+        # name only the checks that failed (the coin is already in the title)
+        what = (ev.title or "").split(" — ")[0]
+        failed = "; ".join(decision["rejects"]) or reason
         _event(db, acct, None, sig, "RISK", f"🚫 SIGNAL REJECTED — ${sym}",
-               f"{ev.title}. Reason: {reason}. Confidence {sig.confidence:.0f}% vs required "
-               f"{settings['min_confidence']:.0f}% (full checklist stored).",
-               {"checks": decision["checks"]})
+               f"{what}. Failed: {failed}.",
+               {"checks": decision["checks"], "rejects": decision["rejects"]})
         db.flush()
         return
     # position sizing: proposed → capped by per-trade loss limit

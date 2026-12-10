@@ -39,7 +39,8 @@ export default function PaperDashboard() {
   const { data: sigStats } = useApi("/paper/signals/stats", 20000);
 
   return (
-    <div className="space-y-3">
+    // bottom padding keeps the last panels clear of the host's floating "Powered by Netlify" badge
+    <div className="space-y-3 pb-20">
       <SimStrip />
       <ErrStrip error={sErr} label="Account summary" />
       {s?.halt?.active && <HaltBanner halt={s.halt} />}
@@ -70,7 +71,7 @@ export default function PaperDashboard() {
                  right={<Link href="/paper/trades?status=open" className="text-xs text-cyanx hover:underline">all →</Link>}>
             <PositionsTable items={positions?.items || []} onClosed={() => setPosKey(posKey + 1)} />
           </Panel>
-          <Panel title="Trade Timeline — exact UTC timestamps">
+          <Panel title={<span>Trade Timeline <span className="panel-sub">hover a time for the full UTC timestamp</span></span>}>
             <TradeTimeline limit={60} />
           </Panel>
         </div>
@@ -86,6 +87,13 @@ export default function PaperDashboard() {
               <div className="flex justify-between"><span className="text-dim">Executed</span><span className="num font-bold text-greenx">{sigStats?.executed ?? 0}</span></div>
               <div className="flex justify-between"><span className="text-dim">Rejected</span><span className="num font-bold text-amberx">{sigStats?.rejected ?? 0}</span></div>
               <div className="flex justify-between"><span className="text-dim">Rejection rate</span><span className="num">{sigStats?.rejection_rate_pct != null ? `${sigStats.rejection_rate_pct}%` : "—"}</span></div>
+              <div className="flex justify-between" title="Signals that passed the coin checks but hit an account limit (position cap, exposure, loss limits)">
+                <span className="text-dim">Blocked by account limits</span>
+                <span className="num">{sigStats?.blocked_by_capacity ?? 0}{sigStats?.blocked_by_capacity_pct != null ? ` (${sigStats.blocked_by_capacity_pct}%)` : ""}</span>
+              </div>
+              <div className="flex justify-between" title="Failed a single check by 10% or less">
+                <span className="text-dim">Close calls</span><span className="num">{sigStats?.near_misses ?? 0}</span>
+              </div>
               {(sigStats?.top_rejection_reasons || []).slice(0, 3).map(([r, n]: any) => (
                 <div key={r} className="text-2xs text-dim leading-snug">
                   <span className="text-amberx">✕</span> {r} <span className="num">×{n}</span>
