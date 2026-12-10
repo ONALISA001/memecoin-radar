@@ -60,6 +60,21 @@ _ADDED_COLUMNS = {
                ("launch_alert", "VARCHAR(8)", "VARCHAR(8)")],
 }
 
+# create_all() never adds indexes to tables that already exist.
+_ADDED_INDEXES = [
+    # paper retention checks "does any timeline event still point at this signal?" each tick
+    ("paper_trade_events",
+     "CREATE INDEX IF NOT EXISTS ix_paper_trade_events_signal_id ON paper_trade_events (signal_id)"),
+]
+
+
+def _add_indexes(conn) -> None:
+    from sqlalchemy import inspect, text
+    insp = inspect(conn)
+    for table, ddl in _ADDED_INDEXES:
+        if insp.has_table(table):            # create_all() makes it with the index when missing
+            conn.execute(text(ddl))
+
 
 def migrate_postgres() -> None:
     """create_all() never alters tables that already exist. Fix columns that were
@@ -76,6 +91,7 @@ def migrate_postgres() -> None:
                 for name, _, sqlite_type in cols:
                     if name not in have:
                         conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sqlite_type}"))
+            _add_indexes(conn)
         return
     if engine.dialect.name != "postgresql":
         return
@@ -88,6 +104,7 @@ def migrate_postgres() -> None:
         for table, cols in _ADDED_COLUMNS.items():
             for name, pg_type, _ in cols:
                 conn.execute(text(f"ALTER TABLE IF EXISTS {table} ADD COLUMN IF NOT EXISTS {name} {pg_type}"))
+        _add_indexes(conn)
 
 
 def get_db():

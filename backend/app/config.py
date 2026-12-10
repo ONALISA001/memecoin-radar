@@ -111,6 +111,12 @@ DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "5"))
 # Free database plans are small (Supabase: 500 MB). Score snapshots older than this many hours
 # keep only their summary (what charts and backtests read); the latest keeps everything.
 SNAPSHOT_SLIM_AFTER_H = float(os.getenv("SNAPSHOT_SLIM_AFTER_H", "2"))
+# Rejected paper signals and their RISK timeline events are most of the database (every
+# account logs every signal it turns down, with the full risk checklist). Keep them this many
+# days (0 = keep forever, minimum 2); approved signals, trades and their events are never
+# pruned. At most RETENTION_BATCH rows per table are deleted per ingestion tick.
+PAPER_REJECTED_RETENTION_DAYS = float(os.getenv("PAPER_REJECTED_RETENTION_DAYS", "7"))
+RETENTION_BATCH = int(os.getenv("RETENTION_BATCH", "5000"))
 # Free web services sleep without inbound traffic (Render: 15 min), which would stop the
 # ingestion loop. The app pings its own public URL every KEEP_AWAKE_MINUTES. Render sets
 # RENDER_EXTERNAL_URL automatically; KEEP_AWAKE_URL overrides it; KEEP_AWAKE=0 turns it off.
