@@ -1,7 +1,9 @@
 """Engine/session setup. SQLite for dev by default; set DATABASE_URL to a
 PostgreSQL DSN for production (schema is portable — no SQLite-specific SQL).
 WAL mode keeps reads non-blocking while the ingestion loop writes."""
-from sqlalchemy import create_engine, event
+import logging
+
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 from .config import DATABASE_URL, DB_MAX_OVERFLOW, DB_POOL_SIZE
@@ -25,6 +27,7 @@ if DATABASE_URL.startswith("sqlite"):
         cur.execute("PRAGMA foreign_keys=ON")
         cur.close()
 
+log = logging.getLogger("radar.db")
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 Base = declarative_base()
 
@@ -63,15 +66,18 @@ _ADDED_COLUMNS = {
 # create_all() never adds indexes to tables that already exist.
 _ADDED_INDEXES = [
     # paper retention checks "does any timeline event still point at this signal?" each tick
-    ("paper_trade_events",
+    ("paper_trade_events", "ix_paper_trade_events_signal_id",
      "CREATE INDEX IF NOT EXISTS ix_paper_trade_events_signal_id ON paper_trade_events (signal_id)"),
 ]
+# Columns fixed or added directly (not via _ADDED_COLUMNS): {table: [(name, postgres type)]}
+_PG_EXTRA_COLUMNS = {"token_risk_checks": [("holders_count", "INTEGER"),
+                                           ("holders_capped", "BOOLEAN DEFAULT FALSE")]}
 
 
 def _add_indexes(conn) -> None:
     from sqlalchemy import inspect, text
     insp = inspect(conn)
-    for table, ddl in _ADDED_INDEXES:
+    for table, _name, ddl in _ADDED_INDEXES:
         if insp.has_table(table):            # create_all() makes it with the index when missing
             conn.execute(text(ddl))
 
@@ -80,7 +86,7 @@ def migrate_postgres() -> None:
     """create_all() never alters tables that already exist. Fix columns that were
     created too narrow in earlier versions and add newer columns (idempotent).
     On SQLite only the added columns are handled."""
-    from sqlalchemy import inspect, text
+    from sqlalchemy import inspect
     if engine.dialect.name == "sqlite":
         insp = inspect(engine)
         with engine.begin() as conn:
@@ -95,16 +101,73 @@ def migrate_postgres() -> None:
         return
     if engine.dialect.name != "postgresql":
         return
-    with engine.begin() as conn:
+    with engine.connect() as conn:          # catalog reads only: no table locks
+        cols = {}
+        for table, column, dtype in conn.execute(text(
+                "SELECT table_name, column_name, data_type FROM information_schema.columns "
+                "WHERE table_schema = current_schema()")):
+            cols.setdefault(table, {})[column] = dtype
+        indexes = {r[0] for r in conn.execute(text(
+            "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()"))}
+    todo = postgres_ddl_needed(cols, indexes)
+    if not todo:
+        return                              # the usual deploy: nothing to change, no locks taken
+    log.info("schema: %d change(s) to apply", len(todo))
+    for ddl in todo:
+        run_ddl_with_retry(ddl)
+
+
+def postgres_ddl_needed(cols: dict[str, dict[str, str]], indexes: set[str]) -> list[str]:
+    """The schema changes still missing, given the live columns {table: {column: data_type}} and
+    index names. ALTER TABLE takes the strongest table lock even when it has nothing to do, and
+    the previous server is still reading those tables during a deploy, so running every ALTER
+    on every start deadlocked the two. Only what is actually missing is returned."""
+    todo = []
+    created = (cols.get("tokens") or {}).get("token_created_at")
+    if created is not None and created != "bigint":
         # epoch-milliseconds (~1.7e12) overflows a 32-bit INTEGER on Postgres
-        conn.execute(text("ALTER TABLE IF EXISTS tokens ALTER COLUMN token_created_at TYPE BIGINT"))
-        # real holder counts (added after token_risk_checks first shipped)
-        conn.execute(text("ALTER TABLE IF EXISTS token_risk_checks ADD COLUMN IF NOT EXISTS holders_count INTEGER"))
-        conn.execute(text("ALTER TABLE IF EXISTS token_risk_checks ADD COLUMN IF NOT EXISTS holders_capped BOOLEAN DEFAULT FALSE"))
-        for table, cols in _ADDED_COLUMNS.items():
-            for name, pg_type, _ in cols:
-                conn.execute(text(f"ALTER TABLE IF EXISTS {table} ADD COLUMN IF NOT EXISTS {name} {pg_type}"))
-        _add_indexes(conn)
+        todo.append("ALTER TABLE tokens ALTER COLUMN token_created_at TYPE BIGINT")
+    wanted = {t: [(n, pg) for n, pg, _ in c] for t, c in _ADDED_COLUMNS.items()}
+    for table, extra in _PG_EXTRA_COLUMNS.items():
+        wanted.setdefault(table, []).extend(extra)
+    for table, columns in wanted.items():
+        have = cols.get(table)
+        if have is None:                    # create_all() makes missing tables complete
+            continue
+        for name, pg_type in columns:
+            if name not in have:
+                todo.append(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {pg_type}")
+    for table, name, ddl in _ADDED_INDEXES:
+        if table in cols and name not in indexes:
+            todo.append(ddl)
+    return todo
+
+
+DDL_LOCK_TIMEOUT = "5s"
+DDL_TRIES = 6
+
+
+def run_ddl_with_retry(ddl: str, tries: int = DDL_TRIES, sleep=None, eng=None) -> None:
+    """One schema change in its own short transaction. It waits at most DDL_LOCK_TIMEOUT for its
+    lock instead of queueing behind (and in front of) the old server's queries, and retries a
+    lock timeout or deadlock with a growing pause. Other errors are raised at once."""
+    import time
+    from sqlalchemy.exc import OperationalError
+    sleep = sleep or time.sleep
+    eng = eng or engine
+    for attempt in range(1, tries + 1):
+        try:
+            with eng.begin() as conn:
+                conn.execute(text(f"SET LOCAL lock_timeout = '{DDL_LOCK_TIMEOUT}'"))
+                conn.execute(text(ddl))
+            log.info("schema: applied %s", ddl)
+            return
+        except OperationalError as exc:
+            code = getattr(getattr(exc, "orig", None), "pgcode", None)
+            if code not in ("55P03", "40P01") or attempt == tries:   # lock_not_available, deadlock
+                raise
+            log.warning("schema: %s waiting for a lock (try %d/%d)", ddl[:60], attempt, tries)
+            sleep(min(30, 2 * attempt))
 
 
 def get_db():
