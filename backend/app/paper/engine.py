@@ -887,21 +887,7 @@ def _close_position(db, acct, settings, p: PaperPosition, px: float, mkt: dict,
     except Exception as exc:             # noqa: BLE001
         log.warning("post-mortem at close failed for position %s: %s", p.id, exc)
     sym = _symbol(db, p.token_id)
-    reason_txt = {"STOP_LOSS": "Stop loss reached", "TAKE_PROFIT": "Take-profit reached",
-                  "BREAKEVEN_STOP": "Break-even stop (trade had moved into profit)",
-                  "TRAILING_STOP": "Trailing stop triggered",
-                  "SELL_SIGNAL": "AI sell signal / distribution event",
-                  "CONFIDENCE_COLLAPSE": "AI confidence collapsed vs entry",
-                  "RISK_EXIT": "Risk threshold exceeded (sell pressure)",
-                  "LIQUIDITY_EXIT": "Liquidity deteriorated",
-                  "MAX_HOLD": "Maximum holding period reached",
-                  "VERDICT_EXIT": "AI verdict downgraded to Avoid / Rug risk",
-                  "MOMENTUM_EXIT": "Momentum faded below the exit level",
-                  "REGIME_EXIT": "Coin regime turned to distribution",
-                  "TIME_STOP": "Time stop: trade never got going",
-                  "MANUAL": "Closed manually (simulated)",
-                  "NO_PRICE_EXIT": "No price data for hours (coin dropped from tracking): "
-                                   "closed at the last known price, thin-book slippage"}.get(reason, reason)
+    reason_txt = EXIT_REASON_TEXT.get(reason, reason)
     kind = "PROFIT" if pnl >= 0 else "LOSS"
     detail = (f"{reason_txt} · entry ${p.entry_price:.8g} → exit ${fill['exec_price']:.8g} "
               f"(slip {fill['slip_pct']:.2f}%) · fees ${(p.entry_fee + fill['fee']):.2f} · "
@@ -921,6 +907,24 @@ def _close_position(db, acct, settings, p: PaperPosition, px: float, mkt: dict,
               {"pnl": pnl, "pnl_pct": pnl_pct, "hold_secs": p.hold_secs,
                "exit_reason": reason, "entry_price": p.entry_price,
                "exit_price": p.exit_price})
+
+
+# why a position was closed, in words (timeline, feed and Telegram)
+EXIT_REASON_TEXT = {"STOP_LOSS": "Stop loss reached", "TAKE_PROFIT": "Take-profit reached",
+    "BREAKEVEN_STOP": "Break-even stop (trade had moved into profit)",
+    "TRAILING_STOP": "Trailing stop triggered",
+    "SELL_SIGNAL": "AI sell signal / distribution event",
+    "CONFIDENCE_COLLAPSE": "AI confidence collapsed vs entry",
+    "RISK_EXIT": "Risk threshold exceeded (sell pressure)",
+    "LIQUIDITY_EXIT": "Liquidity deteriorated",
+    "MAX_HOLD": "Maximum holding period reached",
+    "VERDICT_EXIT": "AI verdict downgraded to Avoid / Rug risk",
+    "MOMENTUM_EXIT": "Momentum faded below the exit level",
+    "REGIME_EXIT": "Coin regime turned to distribution",
+    "TIME_STOP": "Time stop: trade never got going",
+    "MANUAL": "Closed manually (simulated)",
+    "NO_PRICE_EXIT": "No price data for hours (coin dropped from tracking): "
+                     "closed at the last known price, thin-book slippage"}
 
 
 def _symbol(db, token_id: int) -> str:

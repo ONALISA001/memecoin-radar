@@ -95,11 +95,16 @@ function CreateAlert({ onCreated }: { onCreated: () => void }) {
                    value={address} onChange={(e) => setAddress(e.target.value)} />
           )}
           {channel === "telegram" && (
-            <div className="col-span-2 flex items-center gap-2">
+            <div className="col-span-2 flex flex-wrap items-center gap-2">
               <button type="button" className="btn !py-1 !px-2 !text-xs" onClick={testTelegram}>
                 send test message
               </button>
               <span className="text-xs text-dim">{tgMsg}</span>
+              {tg?.paper_only && (
+                <span className="text-xs text-amberx basis-full">
+                  Telegram is set to paper trades only, so this rule will show in the app but won&apos;t be sent there.
+                </span>
+              )}
             </div>
           )}
           {channel === "webhook" && (
@@ -113,7 +118,7 @@ function CreateAlert({ onCreated }: { onCreated: () => void }) {
         </button>
         <p className="text-xs text-dim leading-relaxed">
           Evaluated every ingestion tick (60s) with a 30-minute per-token cooldown.
-          Telegram sends to the channel configured on the server. Email is a later adapter.
+          Telegram sends to the channel configured on the server{tg?.paper_only ? ", which is currently set to the paper trader's buys and sells only" : ""}. Email is a later adapter.
         </p>
       </div>
     </Panel>
