@@ -201,6 +201,13 @@ def send_launch_alerts(items: list[tuple[int, str]]) -> int:
     from ..database import SessionLocal
     sent = 0
     for tid, text in items:
+        if config.TELEGRAM_PAPER_ONLY:     # Telegram carries paper trades only; keep the decision
+            with SessionLocal() as db:
+                t = db.get(Token, tid)
+                db.add(SystemLog(ts=int(time.time()), level="info", source="launch",
+                                 message=f"{t.symbol if t else tid}: launch passed (Telegram set to paper trades only)"[:480]))
+                db.commit()
+            continue
         res = telegram.send_text(text) if telegram.is_configured() else {"ok": False, "error": "not configured"}
         with SessionLocal() as db:
             t = db.get(Token, tid)

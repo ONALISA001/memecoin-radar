@@ -4,6 +4,7 @@ import asyncio, datetime as dt, json, os, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 fd, dbpath = tempfile.mkstemp(suffix=".db"); os.close(fd)
 os.environ["DATABASE_URL"] = f"sqlite:///{dbpath}"
+os.environ["TELEGRAM_PAPER_ONLY"] = "0"   # these checks cover the senders that paper-only mode silences
 os.environ["LLM_API_KEY"] = "K"
 
 import httpx  # noqa: E402

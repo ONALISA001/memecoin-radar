@@ -442,7 +442,7 @@ def _record_error(session_factory, msg: str) -> None:
 
 
 def _notify(res: dict) -> None:
-    if not config.GROK_OVERSEER_TELEGRAM:
+    if not config.GROK_OVERSEER_TELEGRAM or config.TELEGRAM_PAPER_ONLY:
         return
     from ..engine import telegram
     text = format_telegram(res)

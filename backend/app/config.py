@@ -362,6 +362,12 @@ ALERT_COOLDOWN_SECONDS = 1800
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 TELEGRAM_MAX_PER_TICK = int(os.getenv("TELEGRAM_MAX_PER_TICK", "8"))   # flood guard
+# Telegram carries the main paper account's buys (with the reasons) and sells only. With
+# TELEGRAM_PAPER_ONLY=1 the launch, verdict, risk, alert-rule, scorecard and Grok messages are
+# not sent to Telegram; they are still recorded and shown in the app. Set it to 0 for all of them.
+TELEGRAM_PAPER_TRADES = os.getenv("TELEGRAM_PAPER_TRADES", "1") == "1"
+TELEGRAM_PAPER_ONLY = os.getenv("TELEGRAM_PAPER_ONLY", "1") == "1"
+TELEGRAM_PAPER_MAX_AGE_MIN = float(os.getenv("TELEGRAM_PAPER_MAX_AGE_MIN", "120"))  # never send stale trades
 # High-severity risk events → Telegram, each with a short AI read (services/risk_alerts.py)
 RISK_ALERT_TELEGRAM = os.getenv("RISK_ALERT_TELEGRAM", "1") == "1"
 RISK_ALERT_AI = os.getenv("RISK_ALERT_AI", "1") == "1"                       # needs LLM_API_KEY
