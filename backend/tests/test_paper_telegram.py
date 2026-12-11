@@ -129,3 +129,44 @@ def test_other_messages_silenced_in_paper_only_mode(sent):
 def test_disabled_without_credentials(monkeypatch):
     monkeypatch.setattr(config, "TELEGRAM_BOT_TOKEN", "")
     assert paper_telegram.send_trade_messages(SessionLocal, NOW)["status"] == "disabled"
+
+
+def test_learn_from_winners_trades_are_sent_and_labelled(sent, world, monkeypatch):
+    monkeypatch.setattr(config, "TELEGRAM_PAPER_LAB_KEYS", ["winners"])
+    with SessionLocal() as db:
+        user = db.query(User).filter(User.email == "demo@memecoin.radar").one()
+        w = DemoAccount(user_id=user.id, label="Lab · W", starting_cash=10000, cash=10000, settings_json={},
+                        strategy_key="winners")
+        db.add(w); db.flush()
+        pos = PaperPosition(account_id=w.id, token_id=world["tok"], status="open", entry_ts=NOW, entry_price=0.002,
+                            qty=1, size_usd=75, cost_usd=75, entry_fee=0, stop_price=0.0017,
+                            why_json=["✓ Momentum rising (72)"],
+                            metrics_json={"winners": {"similar": 12, "wins": 9, "win_rate": 75.0, "avg_pct": 8.14}})
+        db.add(pos); db.commit()
+        wid, pid = w.id, pos.id
+    try:
+        paper_telegram.send_trade_messages(SessionLocal, NOW)          # sets the starting point
+        _event(wid, pid, "BUY")
+        _event(world["lab"], world["lab_pos"], "BUY")                 # other Lab strategies stay out
+        assert paper_telegram.send_trade_messages(SessionLocal, NOW)["sent"] == 1
+        assert "Strategy Lab: W · Learn From Winners" in sent[0]
+        assert "Similar past trades: 9 of 12 won (75%), average +8.1% after costs" in sent[0]
+        with SessionLocal() as db:
+            p = db.get(PaperPosition, pid)
+            p.status, p.exit_price, p.exit_reason, p.realized_pnl, p.pnl_pct, p.hold_secs = \
+                "closed", 0.0017, "STOP_LOSS", -11.25, -15.0, 1200
+            db.commit()
+        _event(wid, pid, "SELL")
+        assert paper_telegram.send_trade_messages(SessionLocal, NOW)["sent"] == 1
+        assert "🔻" in sent[1] and "Strategy Lab: W · Learn From Winners" in sent[1]
+        assert "Stop loss reached" in sent[1]
+        # with the setting emptied, only the main account is sent
+        monkeypatch.setattr(config, "TELEGRAM_PAPER_LAB_KEYS", [])
+        _event(wid, pid, "BUY")
+        assert paper_telegram.send_trade_messages(SessionLocal, NOW)["sent"] == 0
+    finally:
+        with SessionLocal() as db:
+            db.query(PaperTradeEvent).filter(PaperTradeEvent.account_id == wid).delete()
+            db.query(PaperPosition).filter(PaperPosition.id == pid).delete()
+            db.query(DemoAccount).filter(DemoAccount.id == wid).delete()
+            db.commit()
