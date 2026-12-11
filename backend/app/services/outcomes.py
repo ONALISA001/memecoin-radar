@@ -355,7 +355,8 @@ def maybe_send_daily(session_factory, now: dt.datetime | None = None) -> dict:
     """Send the scorecard once a day at SCORECARD_HOUR_UTC (if anything was scored)."""
     from ..engine import telegram
     now = now or dt.datetime.utcnow()
-    if not (config.SCORECARD_TELEGRAM and telegram.is_configured()) or now.hour < config.SCORECARD_HOUR_UTC:
+    if (not (config.SCORECARD_TELEGRAM and telegram.is_configured()) or config.TELEGRAM_PAPER_ONLY
+            or now.hour < config.SCORECARD_HOUR_UTC):
         return {"sent": False}
     today = now.date().isoformat()
     with session_factory() as db:

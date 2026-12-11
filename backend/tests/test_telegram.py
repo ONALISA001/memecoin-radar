@@ -10,6 +10,11 @@ import pytest
 from app import config
 from app.engine import alerts, telegram
 
+@pytest.fixture(autouse=True)
+def _all_telegram_messages(monkeypatch):
+    """These tests cover the sender itself, so Telegram is not limited to paper trades here."""
+    monkeypatch.setattr(config, "TELEGRAM_PAPER_ONLY", False)
+
 MSG = {"title": "🚨 MEMECOIN RADAR", "alert": "Strong <trend> & more", "token": "PEPE",
        "address": "So1anaAddr123", "trigger": "trend_score gt 75 (observed 81.0)",
        "trend": 81.0, "fomo": 60.0, "risk": 22.0, "social_growth": "+120%",

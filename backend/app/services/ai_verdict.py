@@ -348,7 +348,7 @@ def is_preliminary(v: TokenVerdict) -> bool:
 def send_followups(session_factory) -> dict:
     """One verdict follow-up per launch-alerted coin (first non-REVIEW verdict)."""
     out = {"sent": 0, "failed": 0}
-    if not telegram.is_configured():
+    if not telegram.is_configured() or config.TELEGRAM_PAPER_ONLY:
         return out
     with session_factory() as db:
         sent_tokens = set(db.execute(select(TokenVerdict.token_id).where(
