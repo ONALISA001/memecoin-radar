@@ -1,7 +1,9 @@
 """Telegram messages for the paper trader's own trades.
 
-After each tick, every new BUY and SELL on the main paper account (not the Strategy Lab
-test accounts, which would flood the chat) goes to Telegram:
+After each tick, every new BUY and SELL on the main paper account, and on the Strategy Lab
+strategies listed in TELEGRAM_PAPER_LAB_KEYS (by default W · Learn From Winners), goes to
+Telegram. Other Lab accounts stay out so they don't flood the chat. Lab messages say which
+strategy made the move.
 
   * buy:  coin, size and fill, the signal, the reasons it passed (the signal's checklist),
           any concern, the AI verdict, stop and target
@@ -23,6 +25,7 @@ from sqlalchemy import select
 from .. import config
 from ..engine import telegram
 from ..models import DataSource, DemoAccount, PaperPosition, PaperSignal, PaperTradeEvent, Token
+from ..paper import config as PC
 from ..paper.engine import EXIT_REASON_TEXT
 
 log = logging.getLogger("radar.paper_telegram")
@@ -59,9 +62,22 @@ def _links(tok: Token | None) -> list[str]:
             f'<a href="https://dexscreener.com/solana/{_e(tok.address)}">DexScreener</a>']
 
 
-def format_buy(pos: PaperPosition, sig: PaperSignal | None, tok: Token | None) -> str:
+def account_name(acct: DemoAccount | None) -> str | None:
+    """None for the main account; the strategy's name for a Strategy Lab account."""
+    if acct is None or not acct.strategy_key:
+        return None
+    return (PC.PRESETS.get(acct.strategy_key) or {}).get("name") or acct.label or acct.strategy_key
+
+
+def _who(acct: DemoAccount | None) -> str:
+    name = account_name(acct)
+    return f"\n🧪 <i>Strategy Lab: {_e(name)}</i>" if name else ""
+
+
+def format_buy(pos: PaperPosition, sig: PaperSignal | None, tok: Token | None,
+               acct: DemoAccount | None = None) -> str:
     sym = (tok.symbol if tok else None) or "?"
-    lines = [f"🟢 <b>PAPER BUY · ${_e(sym)}</b> <i>(virtual funds)</i>",
+    lines = [f"🟢 <b>PAPER BUY · ${_e(sym)}</b> <i>(virtual funds)</i>{_who(acct)}",
              f"Bought {_usd(pos.size_usd)} at {_px(pos.entry_price)}"
              + (f" · confidence {pos.ai_confidence:.0f}%" if pos.ai_confidence is not None else "")
              + (f" · {_e(sig.importance)}" if sig is not None and sig.importance else "")]
@@ -73,6 +89,11 @@ def format_buy(pos: PaperPosition, sig: PaperSignal | None, tok: Token | None) -
         lines += [_e(r) for r in reasons[:MAX_REASONS]]
         if len(reasons) > MAX_REASONS:
             lines.append(f"…and {len(reasons) - MAX_REASONS} more")
+    won = (pos.metrics_json or {}).get("winners") or {}
+    if won.get("similar"):
+        lines.append(f"📚 Similar past trades: {won.get('wins')} of {won['similar']} won"
+                     + (f" ({won['win_rate']:.0f}%)" if won.get("win_rate") is not None else "")
+                     + (f", average {won['avg_pct']:+.1f}% after costs" if won.get("avg_pct") is not None else ""))
     checks = ((sig.risk_decision_json or {}).get("checks") if sig is not None else None) or []
     if checks:
         passed = sum(1 for c in checks if c.get("passed"))
@@ -93,12 +114,12 @@ def format_buy(pos: PaperPosition, sig: PaperSignal | None, tok: Token | None) -
     return "\n".join(lines)[:telegram.MAX_LEN]
 
 
-def format_sell(pos: PaperPosition, tok: Token | None) -> str:
+def format_sell(pos: PaperPosition, tok: Token | None, acct: DemoAccount | None = None) -> str:
     sym = (tok.symbol if tok else None) or "?"
     pnl, pct = pos.realized_pnl or 0.0, pos.pnl_pct or 0.0
     head = "💰" if pnl >= 0 else "🔻"
     fees = (pos.entry_fee or 0) + (pos.exit_fee or 0)
-    lines = [f"{head} <b>PAPER SELL · ${_e(sym)} {pnl:+,.2f} ({pct:+.1f}%)</b> <i>(virtual funds)</i>",
+    lines = [f"{head} <b>PAPER SELL · ${_e(sym)} {pnl:+,.2f} ({pct:+.1f}%)</b> <i>(virtual funds)</i>{_who(acct)}",
              f"<b>Why it sold:</b> {_e(EXIT_REASON_TEXT.get(pos.exit_reason, pos.exit_reason or 'closed'))}",
              f"Entry {_px(pos.entry_price)} → exit {_px(pos.exit_price)} · held {_held(pos.hold_secs)}",
              f"Size {_usd(pos.size_usd)} · fees {_usd(fees)} (P&L is after fees and slippage)"]
@@ -126,10 +147,11 @@ def send_trade_messages(session_factory, now: int | None = None) -> dict:
     with session_factory() as db:
         src = _state(db)
         meta = dict(src.meta_json or {})
-        main_ids = db.execute(select(DemoAccount.id).where(
-            DemoAccount.strategy_key.is_(None))).scalars().all()
+        accts = {a.id: a for a in db.execute(select(DemoAccount).where(
+            DemoAccount.strategy_key.is_(None)
+            | DemoAccount.strategy_key.in_(config.TELEGRAM_PAPER_LAB_KEYS or ["-"]))).scalars().all()}
         q = select(PaperTradeEvent).where(PaperTradeEvent.kind.in_(("BUY", "SELL")),
-                                          PaperTradeEvent.account_id.in_(main_ids or [-1]))
+                                          PaperTradeEvent.account_id.in_(list(accts) or [-1]))
         if "last_event_id" not in meta:            # first run: start at the present
             last = db.execute(select(PaperTradeEvent.id).where(PaperTradeEvent.kind.in_(("BUY", "SELL")))
                               .order_by(PaperTradeEvent.id.desc()).limit(1)).scalar() or 0
@@ -153,9 +175,9 @@ def send_trade_messages(session_factory, now: int | None = None) -> dict:
             tok = db.get(Token, pos.token_id)
             if ev.kind == "BUY":
                 sig = db.get(PaperSignal, ev.signal_id or pos.signal_id) if (ev.signal_id or pos.signal_id) else None
-                text = format_buy(pos, sig, tok)
+                text = format_buy(pos, sig, tok, accts.get(ev.account_id))
             else:
-                text = format_sell(pos, tok)
+                text = format_sell(pos, tok, accts.get(ev.account_id))
             res = telegram.send_text(text)
             if not res.get("ok"):
                 out["failed"] += 1

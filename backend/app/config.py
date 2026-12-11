@@ -368,6 +368,10 @@ TELEGRAM_MAX_PER_TICK = int(os.getenv("TELEGRAM_MAX_PER_TICK", "8"))   # flood g
 TELEGRAM_PAPER_TRADES = os.getenv("TELEGRAM_PAPER_TRADES", "1") == "1"
 TELEGRAM_PAPER_ONLY = os.getenv("TELEGRAM_PAPER_ONLY", "1") == "1"
 TELEGRAM_PAPER_MAX_AGE_MIN = float(os.getenv("TELEGRAM_PAPER_MAX_AGE_MIN", "120"))  # never send stale trades
+# Strategy Lab strategies whose trades also go to Telegram (preset keys, comma-separated;
+# "winners" = W · Learn From Winners). Empty = main account only.
+TELEGRAM_PAPER_LAB_KEYS = [k.strip() for k in os.getenv("TELEGRAM_PAPER_LAB_KEYS", "winners").split(",")
+                           if k.strip()]
 # High-severity risk events → Telegram, each with a short AI read (services/risk_alerts.py)
 RISK_ALERT_TELEGRAM = os.getenv("RISK_ALERT_TELEGRAM", "1") == "1"
 RISK_ALERT_AI = os.getenv("RISK_ALERT_AI", "1") == "1"                       # needs LLM_API_KEY
