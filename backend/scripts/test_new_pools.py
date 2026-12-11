@@ -4,6 +4,7 @@ import asyncio, datetime as dt, os, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 fd, dbpath = tempfile.mkstemp(suffix=".db"); os.close(fd)
 os.environ["DATABASE_URL"] = f"sqlite:///{dbpath}"
+os.environ["TELEGRAM_PAPER_ONLY"] = "0"   # these checks cover the launch alerts that paper-only mode silences
 os.environ["HELIUS_API_KEY"] = "SECRETKEY123"
 os.environ["LAUNCH_FORENSICS_ENABLED"] = "0"   # gated separately in test_launch_forensics.py
 os.environ["SOLANA_ONLY"] = "1"
