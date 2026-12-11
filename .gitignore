@@ -14,3 +14,4 @@ tsconfig.tsbuildinfo
 
 # liquidation-hunter paper-test logs
 backend/data/liqhunter/
+backend/data/prelisting/
