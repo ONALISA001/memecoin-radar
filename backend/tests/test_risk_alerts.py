@@ -13,6 +13,11 @@ from app.models import RiskEvent, Token, TrendScore
 from app.providers import llm as L
 from app.services import risk_alerts as RA
 
+@pytest.fixture(autouse=True)
+def _all_telegram_messages(monkeypatch):
+    """These tests cover the sender itself, so Telegram is not limited to paper trades here."""
+    monkeypatch.setattr(config, "TELEGRAM_PAPER_ONLY", False)
+
 Base.metadata.create_all(engine)
 NOW = int(time.time())
 

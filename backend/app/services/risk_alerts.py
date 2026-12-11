@@ -138,7 +138,7 @@ def format_message(token: Token, events: list[RiskEvent], score: TrendScore | No
 
 async def run_risk_alerts(session_factory, llm=None, now: int | None = None) -> dict:
     res = {"tokens": 0, "sent": 0, "failed": 0, "ai": 0, "ai_errors": 0}
-    if not config.RISK_ALERT_TELEGRAM or not telegram.is_configured():
+    if not config.RISK_ALERT_TELEGRAM or not telegram.is_configured() or config.TELEGRAM_PAPER_ONLY:
         res["status"] = "disabled"
         return res
     now = now or int(time.time())

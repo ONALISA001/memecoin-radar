@@ -1036,6 +1036,11 @@ async def tick() -> dict:
     except Exception as exc:                      # the overseer must never break a tick
         log.error("Grok overseer failed: %s", exc)
     try:
+        from . import paper_telegram
+        stats["paper_telegram"] = await asyncio.to_thread(paper_telegram.send_trade_messages, SessionLocal)
+    except Exception as exc:                      # Telegram must never break a tick
+        log.error("paper trade Telegram failed: %s", exc)
+    try:
         stats["risk_alerts"] = await risk_alerts_svc.run_risk_alerts(SessionLocal)
     except Exception as exc:                      # risk alerts must never break a tick
         log.error("risk alerts failed: %s", exc)

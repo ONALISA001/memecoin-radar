@@ -16,6 +16,7 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .. import config
 from ..config import ALERT_COOLDOWN_SECONDS, TELEGRAM_MAX_PER_TICK
 from ..models import Alert, AlertEvent
 from . import telegram
@@ -76,6 +77,8 @@ def format_message(alert: Alert, symbol: str, payload: dict, value: float) -> di
 def deliver(channel: dict, message: dict, budget: dict | None = None) -> dict:
     ctype = (channel or {}).get("type", "browser")
     if ctype == "telegram":
+        if config.TELEGRAM_PAPER_ONLY:     # Telegram carries paper trades only; the event is still recorded
+            return {"type": "telegram", "ok": False, "error": "Telegram is set to paper trades only"}
         # per-tick flood guard: a bad rule (e.g. risk_score > 0 on all tokens)
         # must not fire dozens of messages in one tick
         if budget is not None:

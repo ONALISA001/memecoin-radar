@@ -247,8 +247,10 @@ _tg_last_test = 0.0
 
 @router.get("/alerts/telegram/status")
 def telegram_status(user: User = Depends(get_current_user)):
-    """Whether the server has Telegram credentials (never returns them)."""
-    return {"configured": telegram.is_configured()}
+    """Whether the server has Telegram credentials (never returns them), and what it sends."""
+    from .. import config
+    return {"configured": telegram.is_configured(), "paper_only": config.TELEGRAM_PAPER_ONLY,
+            "paper_trades": config.TELEGRAM_PAPER_TRADES}
 
 
 @router.post("/alerts/telegram/test", dependencies=[Depends(require_owner)])
