@@ -8,7 +8,7 @@ import { timeAgo } from "@/lib/format";
 import {
   Gavel,
   Bell, BellRing, GitCompareArrows, History, Layers, LayoutDashboard, Menu, Radar, Radio, Search,
-  Landmark, SlidersHorizontal, Sparkles, Star, Wallet, X, PauseCircle, Lock, LockOpen, Zap,
+  Landmark, SlidersHorizontal, Sparkles, Star, TrendingUp, Wallet, X, PauseCircle, Lock, LockOpen, Zap,
 } from "lucide-react";
 
 type NavItem = { href: string; label: string; icon: React.ComponentType<{ size?: number; className?: string }> };
@@ -29,6 +29,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   ] },
   { title: "Trade", items: [
     { href: "/paper", label: "Paper trader", icon: Wallet },
+    { href: "/paper/trend", label: "Coin trends", icon: TrendingUp },
   ] },
   { title: "You", items: [
     { href: "/watchlist", label: "Watchlist", icon: Star },
@@ -247,6 +248,8 @@ function ErrorToast() {
 }
 
 function isActive(pathname: string, href: string) {
+  // /paper/trend has its own menu entry, so it must not light up "Paper trader" too
+  if (href === "/paper" && pathname.startsWith("/paper/trend")) return false;
   return href === "/" ? pathname === "/" : pathname.startsWith(href);
 }
 

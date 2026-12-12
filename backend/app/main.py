@@ -155,6 +155,10 @@ async def lifespan(app: FastAPI):
     dog = asyncio.create_task(watchdog_loop())
     from .services import launch_radar
     radar = [asyncio.create_task(launch_radar.stream_loop()), asyncio.create_task(launch_radar.enrich_loop())]
+    from .config import TREND_PAPER_ENABLED
+    if TREND_PAPER_ENABLED:
+        from .paper import trend
+        radar.append(asyncio.create_task(trend.loop(SessionLocal)))
     yield
     task.cancel()
     awake.cancel()

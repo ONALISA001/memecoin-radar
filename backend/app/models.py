@@ -697,3 +697,43 @@ class PriorityPick(Base):
     max_up_4h = Column(Float)                # best point within 4h, %
     max_dd_4h = Column(Float)                # worst point within 4h, %
     status = Column(String(8), default="open")   # open | done | no_data
+
+
+class TrendAccount(Base):
+    """Trend and buy-and-hold paper accounts on established coins (paper/trend.py), separate from the memecoin accounts."""
+    __tablename__ = "trend_accounts"
+    id = Column(Integer, primary_key=True)
+    key = Column(String(16), unique=True)    # trend | hold
+    label = Column(String(64))
+    starting_cash = Column(Float)
+    created_ts = Column(Integer)
+    updated_ts = Column(Integer)
+    last_day = Column(Integer, default=0)    # finished UTC day the last decision was based on
+    sleeves_json = Column(JSON)              # {coin: {cash, qty, day, seen}}
+    signals_json = Column(JSON)              # {coin: {target, checks, close}} of the last decision
+    prices_json = Column(JSON)               # {coin: live price} at updated_ts
+
+
+class TrendTrade(Base):
+    __tablename__ = "trend_trades"
+    id = Column(Integer, primary_key=True)
+    account_id = Column(Integer, ForeignKey("trend_accounts.id"), index=True)
+    ts = Column(Integer)
+    day = Column(Integer)
+    coin = Column(String(12))
+    side = Column(String(4))
+    price = Column(Float)
+    qty = Column(Float)
+    usd = Column(Float)
+    fee = Column(Float)                      # fee + slippage
+    reason = Column(String(120))
+
+
+class TrendEquity(Base):
+    """One row per account and UTC day, updated through the day."""
+    __tablename__ = "trend_equity"
+    id = Column(Integer, primary_key=True)
+    account_id = Column(Integer, ForeignKey("trend_accounts.id"))
+    day = Column(Integer)
+    equity = Column(Float)
+    __table_args__ = (UniqueConstraint("account_id", "day", name="uq_trend_equity_day"),)
