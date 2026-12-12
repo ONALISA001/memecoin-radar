@@ -13,7 +13,7 @@ Research only: a pattern that won on a few dozen paper trades can stop working.
 """
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..models import DemoAccount, PaperPosition
 
@@ -67,6 +67,10 @@ def trade_features(p: PaperPosition) -> dict:
                     (m.get("telegram") or {}).get("channels"))
 
 
+# Closed at the last price from before the coin stopped trading, often a rug: the profits were not real,
+# so these trades teach nothing. Later ones close as DEAD_POOL at what the pool could pay, and do count.
+UNRELIABLE_EXITS = ("NO_PRICE_EXIT",)
+
 _CACHE: dict[tuple, list] = {}
 
 
@@ -81,7 +85,8 @@ def history(db, user_id: int, now: int, lookback_days: float) -> list[tuple[dict
         rows = db.execute(select(PaperPosition).where(
             PaperPosition.account_id.in_(ids), PaperPosition.status == "closed",
             PaperPosition.exit_ts < now, PaperPosition.exit_ts >= since,
-            PaperPosition.pnl_pct.isnot(None))).scalars().all() if ids else []
+            PaperPosition.pnl_pct.isnot(None),
+            func.coalesce(PaperPosition.exit_reason, "").notin_(UNRELIABLE_EXITS))).scalars().all() if ids else []
         _CACHE[key] = [(trade_features(p), float(p.pnl_pct)) for p in rows]
     return _CACHE[key]
 
