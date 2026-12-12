@@ -18,6 +18,7 @@ from ..paper import engine as PE
 from ..paper import config as PC
 from ..paper import signal_view as SV
 from ..paper import backtest as BT
+from ..paper import trend as TREND
 
 router = APIRouter(dependencies=[Depends(rate_limit), Depends(get_current_user)])
 
@@ -437,6 +438,12 @@ def paper_calendar(db: Session = Depends(get_db), user: User = Depends(get_curre
     today = by_day.get(time.strftime("%Y-%m-%d", time.gmtime()), 0)
     return {"daily": [{"day": d, "pnl": v} for d, v in days],
             "today": today, "weekly": round(week, 2), "monthly": round(month, 2)}
+
+
+# ------------------------------------------------------------------ BTC + ETH trend account
+@router.get("/paper/trend")
+def paper_trend(db: Session = Depends(get_db)):
+    return TREND.view(db)
 
 
 # ------------------------------------------------------------------ settings (§3)
