@@ -44,6 +44,7 @@ from ..models import (Alert, DataSource, HolderSnapshot, LiquiditySnapshot,
                       TrendScore, VolumeSnapshot, WalletActivity, Watchlist,
                       SignalEvent)
 from ..paper import engine as paper_engine
+from ..paper import pools as paper_pools
 from ..providers.base import HEALTH, RawToken
 from ..providers import helius as helius_mod
 from ..providers import jupiter as jup_mod
@@ -878,6 +879,10 @@ async def tick() -> dict:
     if not fallback:   # SOL regime for the paper rules; refresh() self-throttles and never raises
         from ..providers import sol_market
         await sol_market.refresh()
+        try:    # held coins the radar dropped: rugged, or just no longer tracked?
+            await paper_pools.refresh(SessionLocal, DexscreenerProvider(), set(ticks), now_b)
+        except Exception as exc:
+            log.warning("pool check for held coins failed (non-fatal): %s", exc)
     news_articles, news_status = None, None
     if NEWS_RSS_ENABLED and news_svc.SCHEDULE.due(NEWS_REFRESH_MINUTES):
         news_articles, news_status = await news_rss.fetch_news()

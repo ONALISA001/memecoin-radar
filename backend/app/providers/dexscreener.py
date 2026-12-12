@@ -14,6 +14,7 @@ endpoints; we make ≤ 4 requests per 60-second tick and back off on errors.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import httpx
@@ -48,6 +49,9 @@ def exclusion_reason(symbol: str, address: str, mcap: float, liq: float) -> str 
 
 
 CHAINS = ("solana",) if SOLANA_ONLY else ("solana", "ethereum", "base", "bsc")
+
+
+log = logging.getLogger("dexscreener")
 
 
 class DexscreenerProvider:
@@ -98,6 +102,40 @@ class DexscreenerProvider:
         # rank by boosts to prioritise currently-attended tokens
         ranked = sorted(out.values(), key=lambda t: t.extra.get("boosts", 0), reverse=True)
         return ranked[:MAX_TRACKED_TOKENS]
+
+    async def fetch_pools(self, addresses: list[str]) -> dict[str, dict | None]:
+        """The deepest Solana pool of each coin, with NO liquidity floor (used to spot rugged coins
+        we hold). None = DexScreener knows no pool. Coins whose request failed are left out."""
+        out: dict[str, dict | None] = {}
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            todo = [addresses[i:i + 30] for i in range(0, len(addresses), 30)]
+            while todo:
+                chunk = todo.pop()
+                try:
+                    pairs = await self._get(client, "/tokens/v1/solana/" + ",".join(chunk))
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("pool check failed for %d coins: %s", len(chunk), exc)
+                    continue
+                if not isinstance(pairs, list):
+                    continue
+                if len(pairs) >= 30 and len(chunk) > 1:   # the answer may be cut off: ask for fewer
+                    mid = len(chunk) // 2
+                    todo += [chunk[:mid], chunk[mid:]]
+                    continue
+                out.update(dict.fromkeys(chunk))
+                for p in pairs:
+                    addr = (p.get("baseToken") or {}).get("address")
+                    if addr not in chunk:
+                        continue
+                    liq = (p.get("liquidity") or {}).get("usd")
+                    h1 = (p.get("txns") or {}).get("h1") or {}
+                    cur = out[addr]
+                    if cur is None or (liq or 0) > (cur["liq"] or 0):
+                        out[addr] = {"price": float(p.get("priceUsd") or 0),
+                                     "liq": None if liq is None else float(liq),
+                                     "pc_h1": float((p.get("priceChange") or {}).get("h1") or 0),
+                                     "trades_h1": int(h1.get("buys") or 0) + int(h1.get("sells") or 0)}
+        return out
 
     async def fetch_market(self, tokens: list[RawToken]) -> dict[str, MarketTick]:
         """Enrich tokens with pair stats; also fills name/symbol/pair metadata."""

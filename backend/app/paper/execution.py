@@ -50,11 +50,20 @@ def buy_fill(ref_price: float, size_usd: float, liquidity_usd: float,
 
 
 def sell_fill(ref_price: float, qty: float, liquidity_usd: float,
-              price_chg_1h: float, exec_cfg: dict) -> dict:
+              price_chg_1h: float, exec_cfg: dict, pool_usd: float | None = None) -> dict:
+    """`pool_usd` (when known): the sale can't take out more than the pool can pay. Half of a pool's
+    liquidity is the quote side, and a constant-product pool pays quote × n / (quote + n)."""
     notional = qty * ref_price
     slip = slippage_pct(notional, liquidity_usd, price_chg_1h, "SELL", exec_cfg)
     exec_price = ref_price * (1.0 - slip / 100.0)
     gross = qty * exec_price
+    if pool_usd is not None:
+        quote = max(float(pool_usd), 0.0) / 2.0
+        most = quote * notional / (quote + notional) if notional > 0 else 0.0
+        if most < gross:
+            gross = most
+            exec_price = max(gross / qty if qty > 0 else 0.0, ref_price * 1e-6)
+            slip = 100.0 * (1.0 - exec_price / ref_price)
     fee = fee_usd(gross, exec_cfg)
     return {"exec_price": exec_price, "slip_pct": round(slip, 3),
             "fee": fee, "proceeds": max(gross - fee, 0.0)}

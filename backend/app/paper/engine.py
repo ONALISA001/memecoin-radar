@@ -25,6 +25,7 @@ from . import risk as R
 from . import filters as F
 from . import postmortem as PM
 from . import themes as TH
+from . import pools as POOLS
 from . import winners as W
 from ..providers import sol_market as SOL
 from types import SimpleNamespace
@@ -35,7 +36,7 @@ log = logging.getLogger("paper")
 
 EXIT_REASONS = ("STOP_LOSS", "TAKE_PROFIT", "TRAILING_STOP", "SELL_SIGNAL",
                 "CONFIDENCE_COLLAPSE", "RISK_EXIT", "LIQUIDITY_EXIT", "MAX_HOLD",
-                "MANUAL")
+                "MANUAL", "DEAD_POOL")
 
 
 # ------------------------------------------------------------------ setup
@@ -776,6 +777,9 @@ def _manage_exit(db, acct, settings, p: PaperPosition, now: int, market: dict,
     mkt = market.get(p.token_id) or {}
     px = _price(market, p.token_id)
     if px <= 0:
+        mkt = _quiet_market(p.token_id, now) or {}     # dropped by the radar but still trading
+        px = float(mkt.get("price") or 0)
+    if px <= 0:
         return _no_price_exit(db, acct, settings, p, now, stats)
     p.peak_price = max(p.peak_price or p.entry_price, px)
     p.trough_price = min(p.trough_price or p.entry_price, px)
@@ -819,6 +823,14 @@ def _manage_exit(db, acct, settings, p: PaperPosition, now: int, market: dict,
     return True
 
 
+def _quiet_market(token_id: int, now: int) -> dict | None:
+    """Live pool figures for a coin the radar no longer tracks, if its pool can still be sold into."""
+    q = POOLS.reading(token_id, now)
+    if q is None or q["state"] != "live":
+        return None
+    return {"price": q["price"], "liq": q["liq"], "price_chg_1h": q["pc_h1"], "pool_usd": q["liq"]}
+
+
 def last_known_price(db, p: PaperPosition) -> tuple[float, int | None]:
     """(price, ts) of the coin's last recorded snapshot; if snapshots were pruned, the lowest price
     the position saw while open (conservative), else 0."""
@@ -831,20 +843,21 @@ def last_known_price(db, p: PaperPosition) -> tuple[float, int | None]:
 
 
 def _no_price_exit(db, acct, settings, p: PaperPosition, now: int, stats: dict) -> bool:
-    """A coin that stops reporting prices (dropped from tracking, delisted, rugged) can't hit a stop,
-    target or time limit, so its position would stay open forever and hold the account's cash.
-    After no_price_exit_h without a price, close it at the last known price. Liquidity is unknown,
-    so the sell is filled as a thin book (~8.5% slippage): deliberately pessimistic, since coins
-    that vanish from the market are often rugs."""
-    hours = float(settings.get("no_price_exit_h") or 0)
-    if hours <= 0 or now - (p.entry_ts or now) < hours * 3600:
+    """The pool of a held coin is empty or has vanished, so there is nobody to sell to: book what the
+    pool can still pay (usually nothing). An empty pool counts once it has stayed empty for
+    POOLS.CONFIRM_S; a missing one only after no_price_exit_h without a price, as listings can blink.
+    Without a fresh pool check the position stays open: a price nobody checked is not a sale."""
+    q = POOLS.reading(p.token_id, now)
+    if q is None or q["state"] == "live" or now - q["since"] < POOLS.CONFIRM_S:
         return False
     px, ts = last_known_price(db, p)
-    if ts is not None and now - ts < hours * 3600:
-        return False                         # priced recently: a short data gap, not a dead coin
-    if px <= 0:
-        px = p.entry_price * 1e-6            # nothing known at all: effectively a total loss
-    _close_position(db, acct, settings, p, px, {}, now, "NO_PRICE_EXIT", stats)
+    if q["state"] == "gone":
+        hours = float(settings.get("no_price_exit_h") or 0)
+        if hours <= 0 or now - max(ts or 0, p.entry_ts or 0) < hours * 3600:
+            return False
+    liq = q["liq"] or 0.0
+    _close_position(db, acct, settings, p, q["price"] or px or p.entry_price,
+                    {"liq": liq, "pool_usd": liq}, now, "DEAD_POOL", stats)
     return True
 
 
@@ -859,7 +872,7 @@ def _downgraded(db, p: PaperPosition, now: int, sources: tuple[str, ...] | None 
 def _close_position(db, acct, settings, p: PaperPosition, px: float, mkt: dict,
                     now: int, reason: str, stats: dict) -> None:
     fill = X.sell_fill(px, p.qty, mkt.get("liq") or 0, mkt.get("price_chg_1h") or 0,
-                       settings["execution"])
+                       settings["execution"], pool_usd=mkt.get("pool_usd"))
     proceeds = fill["proceeds"]
     pnl = round(proceeds - p.cost_usd - 0, 6)   # entry fee already inside cost math
     pnl_pct = 100.0 * pnl / max(p.size_usd, 1e-9)
@@ -923,6 +936,9 @@ EXIT_REASON_TEXT = {"STOP_LOSS": "Stop loss reached", "TAKE_PROFIT": "Take-profi
     "REGIME_EXIT": "Coin regime turned to distribution",
     "TIME_STOP": "Time stop: trade never got going",
     "MANUAL": "Closed manually (simulated)",
+    "DEAD_POOL": "Liquidity gone (likely a rug): the pool is empty or has disappeared, "
+                 "so the coin could hardly be sold",
+    # trades closed before the pool check existed
     "NO_PRICE_EXIT": "No price data for hours (coin dropped from tracking): "
                      "closed at the last known price, thin-book slippage"}
 
@@ -942,8 +958,13 @@ def manual_close(db, acct, position_id: int, now: int, market: dict) -> PaperPos
         return None
     settings = settings_for(acct)
     stats: dict = {"sold": 0}
-    _close_position(db, acct, settings, p, _price(market, p.token_id) or p.entry_price,
-                    market.get(p.token_id) or {}, now, "MANUAL", stats)
+    mkt = market.get(p.token_id) or {}
+    q = POOLS.reading(p.token_id, now)
+    if q is not None:            # the radar lost this coin: its stored price is from before that
+        liq = q["liq"] if q["state"] == "live" else (q["liq"] or 0.0)
+        mkt = {"price": q["price"] or mkt.get("price"), "liq": liq, "price_chg_1h": q["pc_h1"], "pool_usd": liq}
+    _close_position(db, acct, settings, p, float(mkt.get("price") or 0) or p.entry_price,
+                    mkt, now, "MANUAL", stats)
     return p
 
 
